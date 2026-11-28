@@ -431,6 +431,25 @@ fn the_tools_route_requires_the_read_scope() {
     assert_eq!(writer.error_code(), "forbidden");
 }
 
+/// Replaces the operational process epoch so two service processes compare byte for byte.
+fn normalized_epoch(bytes: &[u8]) -> Vec<u8> {
+    let limits = limits();
+    let document = chronofork_service::json::parse(bytes, &limits).expect("canonical document");
+    let JsonValue::Object(mut root) = document else {
+        return bytes.to_vec();
+    };
+    if root.contains_key("process_epoch") {
+        root.insert("process_epoch".to_owned(), JsonValue::int(0));
+    }
+    if let Some(JsonValue::Object(result)) = root.get_mut("result") {
+        if result.contains_key("process_epoch") {
+            result.insert("process_epoch".to_owned(), JsonValue::int(0));
+        }
+    }
+    chronofork_service::json::to_canonical_bytes(&JsonValue::Object(root), &limits)
+        .expect("canonical bytes")
+}
+
 #[test]
 fn post_ops_returns_the_service_envelope_bytes_verbatim() {
     let service = service_with(SyntheticBackendFactory::default(), None, limits());
@@ -444,7 +463,11 @@ fn post_ops_returns_the_service_envelope_bytes_verbatim() {
     ));
     let response = send_raw(server.local_addr(), &ops("capabilities", &empty_input()));
     assert_eq!(response.status, 200);
-    assert_eq!(response.body, direct, "HTTP returns the dispatch bytes");
+    assert_eq!(
+        normalized_epoch(&response.body),
+        normalized_epoch(&direct),
+        "HTTP returns the dispatch bytes (epoch normalized)"
+    );
 
     // A mutating operation and a typed operation error keep the same byte identity.
     let created = send_raw(server.local_addr(), &ops("session.create", &empty_input()));

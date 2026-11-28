@@ -37,6 +37,27 @@ const CONTROL_DEADLINE: Duration = Duration::from_secs(10);
 /// Steps per session in the scale test.
 const SCALE_STEPS: u64 = 32_000;
 
+/// Replaces the operational `process_epoch` with `0` before a cross-process comparison.
+///
+/// Two services are two processes and necessarily report different epochs; the epoch is
+/// not emulated state, so byte equality covers every other field.
+fn normalize_epoch(bytes: &[u8]) -> Vec<u8> {
+    let limits = limits();
+    let document = chronofork_service::json::parse(bytes, &limits).expect("canonical document");
+    let JsonValue::Object(mut root) = document else {
+        return bytes.to_vec();
+    };
+    if root.contains_key("process_epoch") {
+        root.insert("process_epoch".to_owned(), JsonValue::int(0));
+    }
+    if let Some(JsonValue::Object(result)) = root.get_mut("result") {
+        if result.contains_key("process_epoch") {
+            result.insert("process_epoch".to_owned(), JsonValue::int(0));
+        }
+    }
+    to_canonical_bytes(&JsonValue::Object(root), &limits).expect("canonical bytes")
+}
+
 fn limits() -> ServiceLimits {
     ServiceLimits::default()
 }
@@ -765,8 +786,8 @@ fn concurrent_execution_preserves_per_session_bytes() {
     let concurrent = scenario(&service(limits()), true);
     assert_eq!(sequential.len(), concurrent.len());
     for (index, (left, right)) in sequential.iter().zip(concurrent.iter()).enumerate() {
-        let left_bytes = to_canonical_bytes(left, &limits()).expect("bytes");
-        let right_bytes = to_canonical_bytes(right, &limits()).expect("bytes");
+        let left_bytes = normalize_epoch(&to_canonical_bytes(left, &limits()).expect("bytes"));
+        let right_bytes = normalize_epoch(&to_canonical_bytes(right, &limits()).expect("bytes"));
         assert_eq!(
             left_bytes, right_bytes,
             "session {index} must produce identical bytes in both modes"

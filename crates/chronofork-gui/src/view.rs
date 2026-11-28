@@ -1121,7 +1121,6 @@ pub fn decode_capabilities(bytes: &[u8]) -> Result<CapabilityView, GuiError> {
         &[
             "schema",
             "service_version",
-            "api_version",
             "backend",
             "ops",
             "limits",
@@ -1293,6 +1292,7 @@ pub fn decode_run(bytes: &[u8]) -> Result<RunView, GuiError> {
             "session",
             "steps",
             "performed",
+            "cycles",
             "tick",
             "state_hash",
             "halted",
@@ -1588,7 +1588,6 @@ mod tests {
             JsonValue::string("chronofork.capabilities.v1"),
         );
         fields.insert("service_version".to_owned(), JsonValue::string("0.1.0"));
-        fields.insert("api_version".to_owned(), JsonValue::int(2));
         fields.insert("backend".to_owned(), backend(flag_config));
         fields.insert(
             "ops".to_owned(),
@@ -1722,6 +1721,7 @@ mod tests {
         fields.insert("session".to_owned(), JsonValue::int(1));
         fields.insert("steps".to_owned(), JsonValue::int(3));
         fields.insert("performed".to_owned(), JsonValue::int(3));
+        fields.insert("cycles".to_owned(), JsonValue::int(3));
         fields.insert("tick".to_owned(), JsonValue::int(3));
         fields.insert("state_hash".to_owned(), JsonValue::string(HASH));
         fields.insert("halted".to_owned(), JsonValue::from_bool(true));

@@ -90,7 +90,7 @@ fn post(address: SocketAddr, request: &[u8]) -> (u16, Vec<u8>) {
     let head = format!(
         "POST /v1/ops HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {OPERATOR_TOKEN}\r\n\
          Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\
-         X-ChronoFork-API: 2\r\n\r\n",
+         \r\n",
         request.len()
     );
     stream.write_all(head.as_bytes()).expect("write head");
@@ -292,10 +292,6 @@ fn a_control_request_for_an_unknown_operation_is_a_typed_wire_error() {
         Some("chronofork.error.v1")
     );
     assert_eq!(
-        document.get("wire_version").and_then(JsonValue::as_u64),
-        Some(2)
-    );
-    assert_eq!(
         document
             .get("error")
             .and_then(|error| error.get("code"))
@@ -309,7 +305,6 @@ fn a_control_request_for_an_unknown_operation_is_a_typed_wire_error() {
 fn the_advertised_limits_bounds_the_control_surface_over_the_wire() {
     let (handle, address) = start();
     let capabilities = call(address, "capabilities", "{}");
-    assert_eq!(number(&capabilities, "api_version"), 2);
     let limits = capabilities.get("limits").expect("limits");
     assert_eq!(number(limits, "max_run_wall_ms"), 30_000);
     assert_eq!(number(limits, "max_operation_journal"), 1_024);

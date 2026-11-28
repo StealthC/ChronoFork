@@ -15,7 +15,7 @@
 //!
 //! Expected bytes are produced by the direct `AppService` or by the typed transport
 //! client — issued against the same daemon, on the same fresh state — and compared
-//! exactly, with one documented exception: the operational `process_epoch` a v2 mutation
+//! exactly, with one documented exception: the operational `process_epoch` a mutation
 //! result carries necessarily differs between two processes, so `normalized_epoch`
 //! replaces exactly that field before the comparison instead of dropping the equality
 //! requirement (ADR-0016 §2). Servers use ephemeral loopback ports and stop after
@@ -33,7 +33,7 @@ use std::time::{Duration, Instant};
 
 use chronofork_service::json::{JsonValue, parse, to_canonical_bytes};
 use chronofork_service::{
-    ApiVersion, AppService, Principal, Scope, ServiceConfig, ServiceError, ServiceLimits,
+    AppService, Principal, Scope, ServiceConfig, ServiceError, ServiceLimits,
 };
 use chronofork_sessions::SnapshotRepository;
 use chronofork_test_backend::SyntheticBackendFactory;
@@ -107,28 +107,9 @@ fn request(op: &str, input: &JsonValue) -> Vec<u8> {
     to_canonical_bytes(&document, &limits()).expect("canonical request")
 }
 
-/// Dispatches one operation on the **v1** wire.
-///
-/// The local `session save|load|list|delete` commands dispatch in-process without a
-/// version header (`dispatch_local`), and a v1 response is exactly the document the same
-/// request returns from the HTTP surface without a version header. The expectations for
-/// those commands are therefore built on v1; only the `api`/`mcp` surfaces are v2.
-fn dispatch_v1(
-    service: &AppService,
-    principal: &Principal,
-    op: &str,
-    input: &JsonValue,
-) -> Vec<u8> {
+fn dispatch(service: &AppService, principal: &Principal, op: &str, input: &JsonValue) -> Vec<u8> {
     service
         .dispatch(principal, &request(op, input))
-        .expect("the service must accept this request")
-}
-
-fn dispatch(service: &AppService, principal: &Principal, op: &str, input: &JsonValue) -> Vec<u8> {
-    // The CLI's `api`/`mcp` surfaces are v2 consumers (they probe the daemon and declare
-    // v2), so the direct expectation must be built on the same wire version.
-    service
-        .dispatch_versioned(principal, &request(op, input), ApiVersion::V2)
         .expect("the direct service must accept this request")
 }
 
@@ -139,11 +120,9 @@ fn dispatch_error(
     input: &JsonValue,
 ) -> Vec<u8> {
     let error: ServiceError = service
-        .dispatch_versioned(principal, &request(op, input), ApiVersion::V2)
+        .dispatch(principal, &request(op, input))
         .expect_err("dispatch must fail");
-    error
-        .to_canonical_bytes_versioned(&limits(), ApiVersion::V2)
-        .expect("error envelope")
+    error.to_canonical_bytes(&limits()).expect("error envelope")
 }
 
 /// Replaces the operational `process_epoch` value with `0` before a byte comparison.
@@ -314,8 +293,7 @@ fn serve_records_select_the_configured_backend_and_storage() {
     let artifacts = dir.join("artifacts");
     let tokens = write_tokens(&dir);
 
-    // Three requests: `/health`, the v2 capabilities probe, the capabilities operation
-    // (a v2 client probes once before its first call, ADR-0016 §Compatibility).
+    // Two requests: `/health` and the capabilities operation.
     let (child, base, records) = spawn_serve(
         &dir,
         &[
@@ -326,7 +304,7 @@ fn serve_records_select_the_configured_backend_and_storage() {
             "--artifacts",
             path_str(&artifacts),
             "--max-requests",
-            "3",
+            "2",
         ],
     );
     assert_eq!(
@@ -434,10 +412,9 @@ fn serve_stops_on_process_termination() {
 fn serve_and_api_process_flow() {
     let dir = temp_dir("m6-serve-api");
     let tokens = write_tokens(&dir);
-    // Thirteen requests: the v1 tools oracle, health, the tools read, then each v2
-    // `api call` costs its one-time read-only capabilities probe plus the call itself
-    // (create, list, other list, unknown op, capabilities) — ADR-0016 §Compatibility.
-    let (child, base, records) = spawn_serve(&dir, &["--max-requests", "13"]);
+    // Eight requests: the tools oracle, health, the tools read, create, two lists, the
+    // unknown operation and capabilities.
+    let (child, base, records) = spawn_serve(&dir, &["--max-requests", "8"]);
     assert_eq!(
         records.get("backend").map(String::as_str),
         Some("synthetic")
@@ -606,8 +583,8 @@ fn serve_and_api_process_flow() {
 fn api_reads_the_input_document_from_stdin() {
     let dir = temp_dir("m6-api-stdin");
     let tokens = write_tokens(&dir);
-    // Two requests: the v2 capabilities probe and the capabilities call below.
-    let (child, base, _records) = spawn_serve(&dir, &["--max-requests", "2"]);
+    // One request: the capabilities call below.
+    let (child, base, _records) = spawn_serve(&dir, &["--max-requests", "1"]);
 
     let mut command = Command::new(env!("CARGO_BIN_EXE_chronofork"));
     command
@@ -665,10 +642,9 @@ fn api_reads_the_input_document_from_stdin() {
 fn serve_and_mcp_process_flow() {
     let dir = temp_dir("m6-serve-mcp");
     let tokens = write_tokens(&dir);
-    // Nine requests: initialize and tools/list (v1 oracles), then every v2 CLI call
-    // costs its one-time capabilities probe plus the call (mcp tools, mcp call, the
-    // HTTP capabilities oracle and the failing mcp call) — ADR-0016 §Compatibility.
-    let (child, base, _records) = spawn_serve(&dir, &["--max-requests", "9"]);
+    // Six requests: initialize, tools/list, `mcp tools`, `mcp call`, the HTTP
+    // capabilities oracle and the failing `mcp call`.
+    let (child, base, _records) = spawn_serve(&dir, &["--max-requests", "6"]);
 
     // Request 1: protocol negotiation (MCP Streamable HTTP, stateless).
     let mcp = McpClient::new(&base, OPERATOR_TOKEN);
@@ -721,10 +697,9 @@ fn serve_and_mcp_process_flow() {
     ]));
 
     // Request 5: the same operation through the HTTP surface. The MCP text content and
-    // the HTTP envelope compare byte for byte.
-    // The MCP call above is a v2 call, so the HTTP oracle must ask for v2 too; the
-    // epoch is normalized because the two processes report their own.
-    let http = HttpClient::new(&base, OPERATOR_TOKEN).with_version(ApiVersion::V2);
+    // the HTTP envelope compare byte for byte; the epoch is normalized because the two
+    // processes report their own.
+    let http = HttpClient::new(&base, OPERATOR_TOKEN);
     let expected_envelope = http
         .call("capabilities", &empty())
         .expect("HTTP capabilities");
@@ -793,7 +768,7 @@ fn session_json_envelopes_match_the_service_operations() {
         ("buttons", JsonValue::int(1)),
         ("name", JsonValue::string("m6")),
     ]);
-    let expected_save = dispatch_v1(&service, &admin(), "store.save", &save_input);
+    let expected_save = dispatch(&service, &admin(), "store.save", &save_input);
     let saved = expect_success(&cli(&[
         "session",
         "save",
@@ -807,14 +782,19 @@ fn session_json_envelopes_match_the_service_operations() {
         "1",
         "--json",
     ]));
-    assert_eq!(saved.as_bytes(), with_newline(&expected_save).as_slice());
+    // The mutation result carries the process epoch; the CLI process and this direct
+    // service have different epochs, so exactly that operational field is normalized.
+    assert_eq!(
+        normalized_epoch(saved.as_bytes()),
+        normalized_epoch(&with_newline(&expected_save))
+    );
 
     // store.load: rehydrate the appended snapshot and advance two steps in memory.
     let load_input = object([
         ("session_key", JsonValue::int(1)),
         ("steps", JsonValue::int(2)),
     ]);
-    let expected_load = dispatch_v1(&service, &admin(), "store.load", &load_input);
+    let expected_load = dispatch(&service, &admin(), "store.load", &load_input);
     let loaded = expect_success(&cli(&[
         "session",
         "load",
@@ -829,7 +809,7 @@ fn session_json_envelopes_match_the_service_operations() {
     assert_eq!(loaded.as_bytes(), with_newline(&expected_load).as_slice());
 
     // store.list: every durable session and snapshot.
-    let expected_list = dispatch_v1(&service, &admin(), "store.list", &empty());
+    let expected_list = dispatch(&service, &admin(), "store.list", &empty());
     let listed = expect_success(&cli(&[
         "session",
         "list",
@@ -845,7 +825,7 @@ fn session_json_envelopes_match_the_service_operations() {
         ("snapshot_key", JsonValue::int(1)),
     ]);
     let expected_delete_snapshot =
-        dispatch_v1(&service, &admin(), "store.delete", &delete_snapshot_input);
+        dispatch(&service, &admin(), "store.delete", &delete_snapshot_input);
     let deleted_snapshot = expect_success(&cli(&[
         "session",
         "delete",
@@ -858,13 +838,13 @@ fn session_json_envelopes_match_the_service_operations() {
         "--json",
     ]));
     assert_eq!(
-        deleted_snapshot.as_bytes(),
-        with_newline(&expected_delete_snapshot).as_slice()
+        normalized_epoch(deleted_snapshot.as_bytes()),
+        normalized_epoch(&with_newline(&expected_delete_snapshot))
     );
 
     let delete_session_input = object([("session_key", JsonValue::int(1))]);
     let expected_delete_session =
-        dispatch_v1(&service, &admin(), "store.delete", &delete_session_input);
+        dispatch(&service, &admin(), "store.delete", &delete_session_input);
     let deleted_session = expect_success(&cli(&[
         "session",
         "delete",
@@ -875,8 +855,8 @@ fn session_json_envelopes_match_the_service_operations() {
         "--json",
     ]));
     assert_eq!(
-        deleted_session.as_bytes(),
-        with_newline(&expected_delete_session).as_slice()
+        normalized_epoch(deleted_session.as_bytes()),
+        normalized_epoch(&with_newline(&expected_delete_session))
     );
 
     // `--json` always prints exactly one canonical envelope line.

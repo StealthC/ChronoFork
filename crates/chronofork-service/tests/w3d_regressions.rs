@@ -17,7 +17,7 @@ use chronofork_backend_api::{
 use chronofork_core::{InputFrame, StateHash};
 use chronofork_service::json::{JsonValue, to_canonical_bytes};
 use chronofork_service::{
-    ApiVersion, AppService, ErrorCode, Principal, Scope, ServiceConfig, ServiceError, ServiceLimits,
+    AppService, ErrorCode, Principal, Scope, ServiceConfig, ServiceError, ServiceLimits,
 };
 use chronofork_test_backend::SyntheticBackendFactory;
 
@@ -52,17 +52,7 @@ fn dispatch(
     op: &str,
     text: &str,
 ) -> Result<JsonValue, ServiceError> {
-    dispatch_version(service, principal, op, text, ApiVersion::V2)
-}
-
-fn dispatch_version(
-    service: &AppService,
-    principal: &Principal,
-    op: &str,
-    text: &str,
-    version: ApiVersion,
-) -> Result<JsonValue, ServiceError> {
-    let bytes = service.dispatch_versioned(principal, &request_bytes(op, &input(text)), version)?;
+    let bytes = service.dispatch(principal, &request_bytes(op, &input(text)))?;
     let envelope = chronofork_service::json::parse(&bytes, &limits()).expect("envelope");
     Ok(envelope.get("result").expect("result").clone())
 }
@@ -687,47 +677,6 @@ fn the_process_epoch_is_published_and_validated() {
         .code(),
         ErrorCode::UnknownOutcome
     );
-}
-
-// ---------------------------------------------------------------------------
-// W3-R7: the v1 wire is served and the v2 surface is refused on it
-// ---------------------------------------------------------------------------
-
-#[test]
-fn the_v1_wire_refuses_v2_operations_and_fields_before_work() {
-    let service = service(limits());
-    let operator = operator();
-    // A v2-only operation is unknown on v1.
-    assert_eq!(
-        dispatch_version(&service, &operator, "session.reap", "{}", ApiVersion::V1)
-            .expect_err("v2-only")
-            .code(),
-        ErrorCode::UnknownOp
-    );
-    // A v2-only input field is rejected before the mutation.
-    assert_eq!(
-        dispatch_version(
-            &service,
-            &operator,
-            "session.create",
-            "{\"operation_id\":3}",
-            ApiVersion::V1,
-        )
-        .expect_err("v2-only field")
-        .code(),
-        ErrorCode::InvalidRequest
-    );
-    assert_eq!(service.session_count().expect("count"), 0);
-    // The same request on v2 is accepted.
-    let created = dispatch_version(
-        &service,
-        &operator,
-        "session.create",
-        "{\"operation_id\":3}",
-        ApiVersion::V2,
-    )
-    .expect("v2 create");
-    assert_eq!(number(&created, "session"), 1);
 }
 
 // ---------------------------------------------------------------------------

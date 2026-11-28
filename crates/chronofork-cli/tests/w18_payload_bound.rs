@@ -29,7 +29,7 @@ use chronofork_core::{SessionId, SnapshotId};
 use chronofork_megadrive::{MegadriveFactory, SNAPSHOT_PAYLOAD_BOUND, demo_rom};
 use chronofork_service::json::{JsonValue, parse, to_canonical_bytes};
 use chronofork_service::{
-    ApiVersion, AppService, ErrorCode, Principal, Scope, ServiceConfig, ServiceError, ServiceLimits,
+    AppService, ErrorCode, Principal, Scope, ServiceConfig, ServiceError, ServiceLimits,
 };
 use chronofork_sessions::SessionManager;
 
@@ -200,8 +200,7 @@ fn request_bytes(op: &str, text: &str) -> Vec<u8> {
 }
 
 fn dispatch(service: &AppService, op: &str, text: &str) -> Result<JsonValue, ServiceError> {
-    let bytes =
-        service.dispatch_versioned(&operator(), &request_bytes(op, text), ApiVersion::V2)?;
+    let bytes = service.dispatch(&operator(), &request_bytes(op, text))?;
     let limits = ServiceLimits::default();
     let envelope = require_ok!(parse(&bytes, &limits), "canonical response is valid JSON");
     assert_eq!(

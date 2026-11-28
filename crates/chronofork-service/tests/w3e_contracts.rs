@@ -31,7 +31,7 @@ use chronofork_backend_api::{
 use chronofork_core::{InputFrame, StateHash};
 use chronofork_service::json::{JsonValue, parse, to_canonical_bytes};
 use chronofork_service::{
-    ApiVersion, AppService, ErrorCode, Principal, Scope, ServiceConfig, ServiceError, ServiceLimits,
+    AppService, ErrorCode, Principal, Scope, ServiceConfig, ServiceError, ServiceLimits,
 };
 use chronofork_test_backend::SyntheticBackendFactory;
 
@@ -56,19 +56,10 @@ fn input(text: &str) -> JsonValue {
     parse(text.as_bytes(), &limits()).expect("input JSON")
 }
 
-fn dispatch_version(
-    service: &AppService,
-    op: &str,
-    text: &str,
-    version: ApiVersion,
-) -> Result<JsonValue, ServiceError> {
-    let bytes = service.dispatch_versioned(&operator(), &request(op, &input(text)), version)?;
+fn dispatch_v2(service: &AppService, op: &str, text: &str) -> Result<JsonValue, ServiceError> {
+    let bytes = service.dispatch(&operator(), &request(op, &input(text)))?;
     let envelope = parse(&bytes, &limits()).expect("envelope");
     Ok(envelope.get("result").expect("result").clone())
-}
-
-fn dispatch_v2(service: &AppService, op: &str, text: &str) -> Result<JsonValue, ServiceError> {
-    dispatch_version(service, op, text, ApiVersion::V2)
 }
 
 fn ok(service: &AppService, op: &str, text: &str) -> JsonValue {
@@ -423,19 +414,16 @@ fn f2_a_key_from_another_epoch_is_an_unknown_outcome() {
     assert_eq!(unnamed.code(), ErrorCode::UnknownOutcome);
     assert_eq!(second.session_count().expect("count"), 0);
 
-    // A key minted under the current epoch is served, and a v1 mutation keeps the legacy
-    // shape without the operational field.
+    // A key minted under the current epoch is served with the single current shape.
     let current = ok(
         &second,
         "session.create",
         &format!("{{\"operation_id\":7,\"operation_epoch\":{second_epoch}}}"),
     );
     assert_eq!(number(&current, "session"), 1);
-    let v1 = dispatch_version(&second, "session.create", "{}", ApiVersion::V1)
-        .expect("a v1 create is still served");
     assert!(
-        v1.get("process_epoch").is_none(),
-        "the v1 shape never carries the operational epoch"
+        current.get("process_epoch").is_some(),
+        "the single contract carries the operational epoch"
     );
 }
 

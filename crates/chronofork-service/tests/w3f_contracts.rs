@@ -29,7 +29,7 @@ use chronofork_backend_api::{
 use chronofork_core::{InputFrame, StateHash};
 use chronofork_service::json::{JsonValue, parse, to_canonical_bytes};
 use chronofork_service::{
-    ApiVersion, AppService, ErrorCode, Principal, Scope, ServiceConfig, ServiceError, ServiceLimits,
+    AppService, ErrorCode, Principal, Scope, ServiceConfig, ServiceError, ServiceLimits,
 };
 use chronofork_test_backend::SyntheticBackendFactory;
 
@@ -52,7 +52,7 @@ fn request(op: &str, text: &str) -> Vec<u8> {
 }
 
 fn dispatch(service: &AppService, op: &str, text: &str) -> Result<JsonValue, ServiceError> {
-    let bytes = service.dispatch_versioned(&operator(), &request(op, text), ApiVersion::V2)?;
+    let bytes = service.dispatch(&operator(), &request(op, text))?;
     let envelope = parse(&bytes, &limits()).expect("envelope");
     Ok(envelope.get("result").expect("result").clone())
 }

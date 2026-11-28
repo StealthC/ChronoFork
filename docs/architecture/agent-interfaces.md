@@ -88,7 +88,7 @@ for their session (see §7). All field names are exact; unknown fields are rejec
 | 15 | `store.delete` | write | yes | Delete one durable session or snapshot |
 | 16 | `experiment.run` | write | yes | Produce a content-addressed experiment artifact |
 
-The **v2 control operations** of [ADR-0016](../adr/0016-session-service-and-agent-api.md) §2
+The **control operations** of [ADR-0016](../adr/0016-session-service-and-agent-api.md) §2
 extend this catalog. They are served from the bounded operation journal and touch no session
 owner, which is what lets them be answered while a `session.run` holds its session:
 
@@ -98,12 +98,29 @@ owner, which is what lets them be answered while a `session.run` holds its sessi
 | 18 | `session.progress` | read | no | Read the journal entry of one operation |
 | 19 | `session.operation` | read | no | Read a retained result inside the reconciliation horizon |
 
-`capabilities` reports `api_version: 2` for this surface. The exact v2 shapes, the
-reconciliation horizon, the journal bounds and the smoke evidence are the contract of
-[ADR-0016 §2, §6 and §Verification](../adr/0016-session-service-and-agent-api.md); the
-executed evidence for this implementation is the W3.2 acceptance suite
-(`crates/chronofork-service/tests/w3_control.rs`,
-`crates/chronofork-transport/tests/w3_control.rs`).
+There is **one ChronoFork API contract**. It is the current request/response/error shape
+documented on this page: the control operations above, the reconciliation fields
+(`operation_id`, `operation_epoch`, `expected_revision`, `expected_tick`, `max_wall_ms`,
+`process_epoch`) and the `performed`/`cycles`/`stop_reason` run result. The earlier parallel
+v1/v2 wire, its `X-ChronoFork-API` selector, its `api_version`/`wire_version` markers and its
+result projection have been removed. `capabilities` advertises the contract by its schema
+(`chronofork.capabilities.v1`) and operation list, not by an internal version number.
+
+ChronoFork has **no public API stability policy yet**. The API is the internal contract
+between this repository's service, transport, CLI and GUI; clients must not assume that a
+future release preserves every field or error code. Schema identifiers such as
+`chronofork.error.v1` and `chronofork.capabilities.v1` are **format names** and stay stable
+independently of this policy.
+
+The MCP protocol version (`2025-03-26`, §5) is independent of this contract. MCP
+initialization, `tools/list`, `tools/call` and error results are unchanged. The MCP per-call
+`_meta` field remains an accepted protocol slot for non-version metadata: the server ignores
+its contents rather than rejecting or reinterpreting them as a ChronoFork selector.
+
+Single-contract evidence: `crates/chronofork-transport/tests/wire_contract.rs` (one run shape,
+a stray `X-ChronoFork-API` header ignored, no partial mutation, error envelope without a
+version), `crates/chronofork-service/tests/w2_wire.rs` (run/inspect shape, one digest per
+operation), `crates/chronofork-transport/tests/mcp.rs` (MCP protocol and `_meta` behaviour).
 
 Common wire types:
 
@@ -186,7 +203,7 @@ Input: `{"session":1,"steps":10,"buttons":0}`. `steps` is an integer in
 Output:
 
 ```json
-{"session":1,"steps":10,"performed":10,"tick":10,"state_hash":"<64 hex>",
+{"session":1,"steps":10,"performed":10,"cycles":3360,"tick":10,"state_hash":"<64 hex>",
  "halted":false,"stop_reason":"completed","revision":1,"max_wall_ms":30000}
 ```
 
@@ -195,7 +212,7 @@ performed and `halted:true` (the loop stops at the halt). A request that starts 
 already-halted machine fails with code `halted`; a paused machine fails with code
 `conflict` and `retryable:false`.
 
-**v2 inputs (ADR-0016 §2).** Four optional fields are accepted, all validated before any
+**Optional inputs (ADR-0016 §2).** Four optional fields are accepted, all validated before any
 step runs:
 
 - `max_wall_ms` in `1..=max_run_wall_ms` lowers the host wall-clock budget of this one run;
@@ -205,8 +222,9 @@ step runs:
 - `expected_revision` / `expected_tick` are preconditions checked **under the session
   owner** before the first step, so a stale retry is rejected without applying anything.
 
-**v2 result.** `performed` is the authoritative applied step count, `steps` repeats it,
-`stop_reason` ∈ {`completed`, `halted`, `cancelled`, `deadline`} (`stop_condition` joins
+**Result.** `performed` is the authoritative applied step count, `steps` repeats it,
+`cycles` is the master-cycle count the batch primitive consumed, `stop_reason` ∈
+{`completed`, `halted`, `cancelled`, `deadline`} (`stop_condition` joins
 them with the W3.4 stop grammar) and follows the total order
 `cancelled` > `deadline` > `halted` > `completed`, `revision` is the monotonic session
 revision a retry pins, and `max_wall_ms` is the effective budget. A cancelled or
@@ -375,8 +393,8 @@ bytes on every surface and run. With `--artifacts <DIR>` configured, the service
   request bodies. `Content-Length` is required on `POST`.
 - `Content-Type: application/json` is required on `POST`; `Transfer-Encoding` is rejected.
 - `Authorization: Bearer <token>` is required for every route except `GET /health`.
-- Base error envelope: `chronofork.error.v1` with the declared `wire_version` (2 for the
-  ADR-0016 control surface; the v2 codes are `cancelled`, `deadline` and `unknown_outcome`,
+- Base error envelope: `chronofork.error.v1` (a format name; no `wire_version` field) with
+  the error codes including `cancelled`, `deadline` and `unknown_outcome`,
   additive members of the same envelope). HTTP status mapping:
 
 | Code | HTTP status |
@@ -443,7 +461,9 @@ information.
 ## 5. MCP over Streamable HTTP
 
 `POST /mcp` implements a stateless JSON-RPC 2.0 endpoint with the tools subset at MCP
-protocol version `2025-03-26`:
+protocol version `2025-03-26`. That protocol version is independent of the ChronoFork API
+contract (§4). The per-call `_meta` slot is accepted for non-version metadata and ignored;
+it is not a ChronoFork version selector:
 
 - `initialize` → `{"protocolVersion":"2025-03-26","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"chronofork","version":"0.1.0"}}`;
 - `notifications/initialized` and any other notification (no `id`) → HTTP 202, empty body;
@@ -606,7 +626,7 @@ unknown tool, batch request) compare their typed code and message too.
 - **Server-initiated notifications are unsupported, deliberately:** the endpoint returns
   `202 Accepted` with an empty body for any JSON-RPC message without an `id`, and it never
   sends one. `notifications/cancelled` and `progressToken` therefore have no effect and are
-  **not advertised**; the v2 equivalents are the out-of-band `session.cancel` call and the
+  **not advertised**; the control equivalents are the out-of-band `session.cancel` call and the
   `session.progress` poll of ADR-0016 §2, which is what a caller uses instead.
 - Per-request backend selection, cartridge upload, external SDKs (Stage 9).
 - Closed in-memory sessions are retained for the process lifetime; `max_sessions` bounds

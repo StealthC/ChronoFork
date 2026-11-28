@@ -14,21 +14,11 @@ use crate::limits::ServiceLimits;
 
 /// Schema name of the canonical error envelope.
 ///
-/// The envelope schema string is unchanged: the v2 additions are **additive codes
-/// in the same envelope** (`cancelled`, `deadline`, `unknown_outcome`), and the
-/// wire version that declares them is carried as `wire_version` beside the schema
-/// and advertised by `capabilities` as `api_version`. A consumer that treats an
-/// unknown code as an opaque string keeps working; one that must branch on the code
-/// reads the declared version instead of guessing.
+/// The schema name is a format identifier: it stays `chronofork.error.v1` even though
+/// the current envelope also carries the cancellation/reconciliation codes
+/// (`cancelled`, `deadline`, `unknown_outcome`). There is one error shape; an unknown
+/// code is an opaque string to a consumer.
 pub const ERROR_SCHEMA: &str = "chronofork.error.v1";
-
-/// Wire version of the API this build speaks (ADR-0016 §Compatibility).
-///
-/// Version 2 adds the control operations (`session.cancel`, `session.progress`,
-/// `session.operation`), the reconciliation fields, the `performed`/`stop_reason`
-/// run result and the `cancelled`/`deadline`/`unknown_outcome` codes; version 1 is
-/// the pre-ADR-0016 surface.
-pub const WIRE_VERSION: u64 = 2;
 
 /// Stable machine-readable error codes shared by every transport.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -55,33 +45,29 @@ pub enum ErrorCode {
     Halted,
     /// The operation was cancelled by an explicit `session.cancel` request.
     ///
-    /// Wire addition of API version 2 (ADR-0016 §2). A `session.run` truncated by a
-    /// cancellation returns its partial result with `stop_reason: "cancelled"`; this
-    /// code is what a request that could not start, or a control read that names a
-    /// cancelled operation, reports.
+    /// Part of the single current ChronoFork contract (ADR-0016 §2). A `session.run`
+    /// truncated by a cancellation returns its partial result with
+    /// `stop_reason: "cancelled"`; this code is what a request that could not start, or
+    /// a control read that names a cancelled operation, reports.
     Cancelled,
     /// The operation exceeded its host wall-clock deadline.
     ///
-    /// Wire addition of API version 2 (ADR-0016 §2). A `session.run` truncated by its
-    /// deadline returns `performed`/`tick` with `stop_reason: "deadline"`; the code is
-    /// used where a deadline prevents an operation from being admitted at all.
+    /// Part of the single current ChronoFork contract (ADR-0016 §2). A `session.run`
+    /// truncated by its deadline returns `performed`/`tick` with
+    /// `stop_reason: "deadline"`; the code is used where a deadline prevents an
+    /// operation from being admitted at all.
     Deadline,
     /// The result of a request key is no longer retained in this process epoch.
     ///
-    /// Wire addition of API version 2 (ADR-0016 §2, §6): the reconciliation horizon
-    /// is bounded by `operation_ttl` (counted from completion) and by the process
-    /// epoch. Beyond it the server reports the outcome as unknown and **does not
-    /// re-execute** the operation.
+    /// Part of the single current ChronoFork contract (ADR-0016 §2, §6): the
+    /// reconciliation horizon is bounded by `operation_ttl` (counted from completion)
+    /// and by the process epoch. Beyond it the server reports the outcome as unknown
+    /// and **does not re-execute** the operation.
     UnknownOutcome,
     /// A backend rejected the operation.
     Backend,
     /// The durable storage layer rejected the operation.
     Storage,
-    /// The request declares an API wire version this server does not implement.
-    ///
-    /// Wire addition of API version 2 (ADR-0016 §Compatibility/F10): the refusal happens
-    /// **before dispatch**, so an incompatible call never applies a partial mutation.
-    UnsupportedVersion,
     /// A defect in the service itself; never a normal client outcome.
     Internal,
 }
@@ -106,7 +92,6 @@ impl ErrorCode {
             Self::UnknownOutcome => "unknown_outcome",
             Self::Backend => "backend_error",
             Self::Storage => "storage_error",
-            Self::UnsupportedVersion => "unsupported_version",
             Self::Internal => "internal_error",
         }
     }
@@ -134,7 +119,6 @@ impl ErrorCode {
             "unknown_outcome" => Self::UnknownOutcome,
             "backend_error" => Self::Backend,
             "storage_error" => Self::Storage,
-            "unsupported_version" => Self::UnsupportedVersion,
             "internal_error" => Self::Internal,
             _ => return None,
         })
@@ -206,14 +190,6 @@ impl ServiceError {
     /// Builds the canonical `chronofork.error.v1` JSON value.
     #[must_use]
     pub fn to_json(&self) -> JsonValue {
-        self.to_json_versioned(crate::version::ApiVersion::V2)
-    }
-
-    /// Builds the error envelope for one API wire version.
-    ///
-    /// The v2 envelope declares `wire_version: 2`; the v1 envelope is the original
-    /// `chronofork.error.v1` document without it (ADR-0016 §Compatibility).
-    pub fn to_json_versioned(&self, version: crate::version::ApiVersion) -> JsonValue {
         let mut error = BTreeMap::new();
         error.insert(
             "code".to_owned(),
@@ -229,29 +205,13 @@ impl ServiceError {
             "schema".to_owned(),
             JsonValue::String(ERROR_SCHEMA.to_owned()),
         );
-        root.insert(
-            "wire_version".to_owned(),
-            JsonValue::Int(WIRE_VERSION as i64),
-        );
         root.insert("error".to_owned(), JsonValue::Object(error));
-        if !version.is_v2() {
-            root.remove("wire_version");
-        }
         JsonValue::Object(root)
     }
 
     /// Builds the canonical error envelope bytes.
     pub fn to_canonical_bytes(&self, limits: &ServiceLimits) -> Result<Vec<u8>, ServiceError> {
         crate::json::to_canonical_bytes(&self.to_json(), limits)
-    }
-
-    /// Builds the canonical error envelope bytes for one API wire version.
-    pub fn to_canonical_bytes_versioned(
-        &self,
-        limits: &ServiceLimits,
-        version: crate::version::ApiVersion,
-    ) -> Result<Vec<u8>, ServiceError> {
-        crate::json::to_canonical_bytes(&self.to_json_versioned(version), limits)
     }
 }
 
