@@ -22,9 +22,7 @@ use std::sync::Arc;
 
 use chronofork_service::json::JsonValue;
 use chronofork_service::service::SERVICE_VERSION;
-use chronofork_service::{
-    ApiVersion, AppService, ErrorCode, Principal, ServiceError, ServiceLimits,
-};
+use chronofork_service::{AppService, ErrorCode, Principal, ServiceError, ServiceLimits};
 
 use crate::admission::{AdmissionGate, is_long_operation};
 use crate::wire::{self, Response};
@@ -201,36 +199,19 @@ fn call_tool(
         return Err(invalid_params("`params` must be an object"));
     };
     for key in params.keys() {
-        // `_meta` is the MCP per-call metadata slot; the API wire version travels there
-        // (ADR-0016 §Compatibility: the version is sent on every request, not once per
-        // session).
+        // `_meta` is the MCP per-call metadata slot. It is accepted for non-version
+        // metadata and its contents are ignored: the ChronoFork API has one contract and
+        // no version selector.
         if key != "name" && key != "arguments" && key != "_meta" {
             return Err(invalid_params("unknown field in `params`"));
         }
     }
-    let version = match params.get("_meta") {
-        None | Some(JsonValue::Null) => Some(ApiVersion::V1),
-        Some(JsonValue::Object(meta)) => match meta.get("chronofork/api") {
-            None => Some(ApiVersion::V1),
-            Some(JsonValue::String(value)) => ApiVersion::parse(value),
-            Some(JsonValue::Int(value)) => u64::try_from(*value)
-                .ok()
-                .and_then(|value| ApiVersion::parse(&value.to_string())),
-            Some(_) => None,
-        },
+    // `_meta` is an object in MCP. Its contents are ignored (the ChronoFork API has one
+    // contract and no version selector), but a malformed type is still invalid params.
+    match params.get("_meta") {
+        None | Some(JsonValue::Null) | Some(JsonValue::Object(_)) => {}
         Some(_) => return Err(invalid_params("`_meta` must be an object")),
-    };
-    let Some(version) = version else {
-        // An incompatible version is refused before dispatch, so no tool call applies.
-        let error = ServiceError::new(
-            ErrorCode::UnsupportedVersion,
-            "this server does not implement the requested API wire version",
-        );
-        let bytes = error
-            .to_canonical_bytes_versioned(limits, ApiVersion::V1)
-            .unwrap_or_default();
-        return Ok(text_result(as_text(&bytes), true));
-    };
+    }
     let Some(name) = params.get("name").and_then(JsonValue::as_str) else {
         return Err(invalid_params("`name` is required"));
     };
@@ -252,9 +233,7 @@ fn call_tool(
                     ErrorCode::LimitExceeded,
                     "the long-run admission bound is reached; retry when a long run finishes",
                 );
-                let bytes = error
-                    .to_canonical_bytes_versioned(limits, ApiVersion::V1)
-                    .unwrap_or_default();
+                let bytes = error.to_canonical_bytes(limits).unwrap_or_default();
                 return Ok(text_result(as_text(&bytes), true));
             }
         }
@@ -266,14 +245,10 @@ fn call_tool(
         Ok(bytes) => bytes,
         Err(error) => return Ok(text_result(envelope_text(&error, limits), true)),
     };
-    match service.dispatch_versioned(principal, &envelope, version) {
+    match service.dispatch(principal, &envelope) {
         Ok(envelope) => Ok(text_result(as_text(&envelope), false)),
         Err(error) => Ok(text_result(
-            as_text(
-                &error
-                    .to_canonical_bytes_versioned(limits, version)
-                    .unwrap_or_default(),
-            ),
+            as_text(&error.to_canonical_bytes(limits).unwrap_or_default()),
             true,
         )),
     }

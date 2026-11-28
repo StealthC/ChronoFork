@@ -22,8 +22,8 @@ use chronofork_backend_api::{
 use chronofork_core::{InputFrame, StateHash, hash_bytes};
 use chronofork_service::json::{JsonValue, to_canonical_bytes};
 use chronofork_service::{
-    ApiVersion, AppService, ErrorCode, Principal, Scope, ServiceConfig, ServiceError,
-    ServiceLimits, parse_token_file,
+    AppService, ErrorCode, Principal, Scope, ServiceConfig, ServiceError, ServiceLimits,
+    parse_token_file,
 };
 use chronofork_sessions::{SessionManager, SnapshotRepository};
 use chronofork_test_backend::{SyntheticBackendFactory, SyntheticProgram};
@@ -94,10 +94,9 @@ fn dispatch_bytes(
     op: &str,
     input: &JsonValue,
 ) -> Result<Vec<u8>, ServiceError> {
-    // These acceptance tests exercise the v2 agent-API contract, so every request
-    // declares v2. The v1 matrix has its own tests in the service unit suite and in
-    // the wire test file.
-    service.dispatch_versioned(principal, &request_bytes(op, input), ApiVersion::V2)
+    // These acceptance tests exercise the single current ChronoFork contract; there is
+    // no version declaration.
+    service.dispatch(principal, &request_bytes(op, input))
 }
 
 fn call(
@@ -483,11 +482,6 @@ fn capabilities_describe_service_backend_limits_and_configuration() {
         "every capability field is published"
     );
     assert_eq!(array(&capabilities, "ops").len(), 20);
-    assert_eq!(
-        number(&capabilities, "api_version"),
-        chronofork_service::WIRE_VERSION,
-        "the v2 wire version is declared"
-    );
     // The process epoch is operational metadata, not emulated state: the v2
     // capabilities publishes it so a client can compare it before trusting a
     // reconciled result (ADR-0016 §2). It is the one field two processes may differ in.

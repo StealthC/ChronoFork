@@ -84,7 +84,6 @@ fn capabilities_result(max_steps: u64) -> JsonValue {
     }
     JsonValue::object([
         ("schema", JsonValue::string("chronofork.capabilities.v1")),
-        ("api_version", JsonValue::int(2)),
         ("service_version", JsonValue::string("0.1.0")),
         (
             "backend",

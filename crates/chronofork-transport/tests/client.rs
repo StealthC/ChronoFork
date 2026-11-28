@@ -59,6 +59,25 @@ fn start() -> (ServerHandle, String) {
     (server, base)
 }
 
+/// Replaces the operational process epoch so two service processes compare byte for byte.
+fn normalized_epoch(bytes: &[u8]) -> Vec<u8> {
+    let limits = ServiceLimits::default();
+    let document = chronofork_service::json::parse(bytes, &limits).expect("canonical document");
+    let JsonValue::Object(mut root) = document else {
+        return bytes.to_vec();
+    };
+    if root.contains_key("process_epoch") {
+        root.insert("process_epoch".to_owned(), JsonValue::int(0));
+    }
+    if let Some(JsonValue::Object(result)) = root.get_mut("result") {
+        if result.contains_key("process_epoch") {
+            result.insert("process_epoch".to_owned(), JsonValue::int(0));
+        }
+    }
+    chronofork_service::json::to_canonical_bytes(&JsonValue::Object(root), &limits)
+        .expect("canonical bytes")
+}
+
 fn input(text: &str) -> JsonValue {
     chronofork_service::json::parse(text.as_bytes(), &limits()).expect("input JSON")
 }
@@ -119,12 +138,20 @@ fn the_client_reaches_every_route_of_a_live_server() {
     let call = client
         .call("capabilities", &input("{}"))
         .expect("operation call");
-    assert_eq!(call, direct, "the client returns the dispatch bytes");
+    assert_eq!(
+        normalized_epoch(&call),
+        normalized_epoch(&direct),
+        "the client returns the dispatch bytes (epoch normalized)"
+    );
 
     let raw = client
         .call_raw(br#"{"op":"capabilities","input":{}}"#)
         .expect("raw call");
-    assert_eq!(raw, direct, "`call` and `call_raw` agree byte for byte");
+    assert_eq!(
+        normalized_epoch(&raw),
+        normalized_epoch(&direct),
+        "`call` and `call_raw` agree byte for byte (epoch normalized)"
+    );
 
     drop(server);
 }
@@ -336,9 +363,9 @@ fn the_mcp_client_initializes_lists_tools_and_calls_one() {
         .expect("tools/call");
     assert!(!result.is_error);
     assert_eq!(
-        result.text.as_bytes(),
-        direct.as_slice(),
-        "the client returns the exact envelope text"
+        normalized_epoch(result.text.as_bytes()),
+        normalized_epoch(&direct),
+        "the client returns the exact envelope text (epoch normalized)"
     );
 
     // A typed error is a result, not a transport failure.

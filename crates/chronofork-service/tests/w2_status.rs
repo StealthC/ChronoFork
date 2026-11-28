@@ -135,7 +135,7 @@ fn list_does_not_inspect() -> TestResult {
     let envelope = parse(&bytes, &limits())?;
     assert!(
         envelope.get("result").is_some(),
-        "list returns its v1 envelope"
+        "list returns its canonical envelope"
     );
     assert_eq!(
         inspects.load(Ordering::SeqCst),

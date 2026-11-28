@@ -26,7 +26,6 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use chronofork_service::ApiVersion;
 use chronofork_service::json::JsonValue;
 use chronofork_service::{
     AppService, ErrorCode, Principal, Scope, ServiceError, ServiceLimits, TokenTable,
@@ -762,12 +761,6 @@ fn respond(stream: &mut TcpStream, state: &Arc<State>, head: &Head) -> Response 
             tools_response(state)
         }
         Route::Ops => {
-            // The version is decided before anything runs: an incompatible request must
-            // never reach dispatch (ADR-0016 §Compatibility/F10).
-            let version = match requested_version(head, &state.limits) {
-                Ok(version) => version,
-                Err(response) => return response,
-            };
             let (principal, body) = match authorized_body(stream, state, head) {
                 Ok(parts) => parts,
                 Err(response) => return response,
@@ -779,9 +772,9 @@ fn respond(stream: &mut TcpStream, state: &Arc<State>, head: &Head) -> Response 
                 Ok(guard) => guard,
                 Err(response) => return response,
             };
-            match state.service.dispatch_versioned(&principal, &body, version) {
+            match state.service.dispatch(&principal, &body) {
                 Ok(envelope) => Response::new(200, envelope),
-                Err(error) => wire::service_error_versioned(&error, &state.limits, version),
+                Err(error) => wire::service_error(&error, &state.limits),
             }
         }
         Route::Mcp => {
@@ -798,24 +791,6 @@ fn respond(stream: &mut TcpStream, state: &Arc<State>, head: &Head) -> Response 
             )
         }
     }
-}
-
-/// Reads the API wire version of one request.
-///
-/// An absent header is v1 (the compatibility rule); an unimplementable value is refused
-/// with the typed `unsupported_version` envelope **before** the body is read or any work
-/// starts.
-fn requested_version(head: &Head, limits: &ServiceLimits) -> Result<ApiVersion, Response> {
-    let Some(raw) = head.header(wire::API_VERSION_HEADER) else {
-        return Ok(ApiVersion::V1);
-    };
-    ApiVersion::parse(raw).ok_or_else(|| {
-        let error = ServiceError::new(
-            ErrorCode::UnsupportedVersion,
-            "this server does not implement the requested API wire version",
-        );
-        wire::service_error_versioned(&error, limits, ApiVersion::V1)
-    })
 }
 
 /// Admits one request's long work, when it has any.
@@ -848,11 +823,7 @@ fn admit(
                 ErrorCode::LimitExceeded,
                 "the long-run admission bound is reached; retry when a long run finishes",
             );
-            Err(wire::service_error_versioned(
-                &error,
-                &state.limits,
-                ApiVersion::V1,
-            ))
+            Err(wire::service_error(&error, &state.limits))
         }
     }
 }

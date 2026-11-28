@@ -104,3 +104,56 @@ W2.8 (política de movie) e a promoção cliente/GUI de v2 (W3.6). W2 **não** e
 W2.5 (buffers/`Arc`/`reap`), W2.6 (render opcional), W2.7 (G-PERF) e W2.8 (política de movie)
 só após a avaliação externa deste checkpoint. W3.6 trata da promoção cliente/GUI de v2. Nada
 disso foi iniciado e nenhum merge é reivindicado ou autorizado por este resumo.
+
+## 7. Atualização 2.0 — contrato único ChronoFork (2026-11-28)
+
+- **Estado:** a simplificação para um único contrato foi revisada de forma independente como
+  **t30 PASS** (veredito final; o t27 anterior havia sido NEEDS_REVISION por documentação) e
+  publicada no mesmo **PR #43**, que segue **aguardando avaliação externa e não foi mergeado**.
+  Base do checkpoint: commit `72494c7`; a simplificação é um commit lógico adicional na branch
+  `agent/w2-3-2026-11-27`. Diff revisado (antes do commit):
+  `sha256 d8348bb6f22db273d44cba2d7b009083ee7144fae9bde09475e9992738dce4e2` (42 arquivos
+  rastreados, +337/−1546, 2 arquivos novos de teste).
+- **O que foi removido:** `ApiVersion`, o módulo `service/src/version.rs`, `WIRE_VERSION`, a
+  projeção de resultado v1 e os envelopes/dispatch versionados (`dispatch_versioned`,
+  `project_outcome`, `project_v1_result`, `to_json_versioned`,
+  `to_canonical_bytes_versioned`), o cabeçalho `X-ChronoFork-API` e a recusa
+  `unsupported_version`, `ErrorCode::UnsupportedVersion`/`TransportError::UnsupportedVersion`,
+  o `version`/probe/`with_version`/`ensure_version` do `HttpClient` e o seletor de versão em
+  `_meta` no MCP. `capabilities` não anuncia mais `api_version` e os envelopes de erro não têm
+  `wire_version`.
+- **Contrato resultante:** um único `AppService::dispatch`, uma única forma de resultado
+  (incluindo `performed`/`cycles`/`stop_reason`, `state_hash`, revisão e `process_epoch`) e um
+  único envelope de erro (`chronofork.error.v1` com `code`/`message`/`retryable`). Não foi
+  adicionado alias, adaptador ou camada de projeção. **Não há política pública de estabilidade
+  da API**; o contrato é interno ao serviço/transporte/CLI/GUI deste repositório.
+- **Consumidores atualizados:** HTTP `/v1/ops`, `HttpClient`/`McpClient` tipados, MCP
+  `tools/call`, CLI `api`/`mcp`/`gui` e canais locais/remotos + decodificadores estritos do GUI
+  usam a mesma forma. No CLI local, apenas o campo operacional `process_epoch` é normalizado
+  em comparações (ele difere entre processos), sem afrouxar asserções.
+- **MCP e formatos preservados:** protocolo MCP continua `2025-03-26`; `_meta` continua aceito
+  como metadado não-versionado (conteúdo ignorado, mas tipo não-objeto é rejeitado com
+  `-32602`); identificadores de schema (`chronofork.error.v1`, `chronofork.capabilities.v1`,
+  `.tokens.v1`, `.health.v1`, `.experiment.v1`, `.tools.v1`) permanecem; payload/estado/config
+  continuam v9 (`CFMD68K9`/`CFMDSTATE9`/`CFMDCONF9`); movies v1/v2, TAS e snapshots não mudam.
+- **Ciclo de revisão honesto:** t26 implementou a simplificação; **t27 NEEDS_REVISION** (M1
+  comentários de consumidores ainda descreviam probe/seletor removidos; M2 rustdoc público do
+  `ErrorCode` ainda documentava a versão removida; L1–L3 wording); **t29** reparou M1/M2/L1/L2
+  (validação de `_meta` restaurada e testada) e as instâncias nomeadas de L3; **t30 PASS**
+  confirmou os reparos, o contrato único e a preservação de MCP/schema/formatos, com um probe
+  independente de **40/40** checagens e o caso `_meta` não-objeto rejeitado (`-32602`).
+- **Residual low L4:** três comentários de módulo de teste ainda descrevem o antigo cabeçalho
+  v2 (`crates/chronofork-service/tests/w3_control.rs:92`,
+  `crates/chronofork-transport/tests/w3_concurrency.rs:10-12`,
+  `crates/chronofork-transport/tests/w3_control.rs:16-18`). São documentação de teste sem
+  efeito de comportamento; ficam registrados para uma limpeza futura (este checkpoint não
+  altera testes).
+- **Gates desta publicação (árvore revisada):** `cargo fmt/check/clippy` exit 0;
+  `cargo test --workspace` exit 0 com **148 alvos, 1677 passed, 0 failed, 1 ignored**
+  (o `ignore` é o oráculo pré-existente; a contagem cai 5 em relação a 1682 porque a cobertura
+  só-de-versão foi removida e substituída pela cobertura do contrato único);
+  `./scripts/check.sh` exit 0 (`all quality gates passed`, inclui rustdoc `-D warnings`);
+  `git diff --check` exit 0.
+- **Pendências:** W2.5–W2.8 continuam **não iniciados**; W3.6 (promoção cliente/GUI) não faz
+  parte deste checkpoint; **W2 não está completo**; merge/force push/remoção de branch/issue
+  não são autorizados nem executados.

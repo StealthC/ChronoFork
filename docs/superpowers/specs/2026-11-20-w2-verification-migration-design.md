@@ -12,7 +12,11 @@
   input cap bounds stored explicit frames (not `performed`), `StopSet` rejects kind/value
   mismatches, and the v2 `expected_tick` precondition uses the status tick so a run keeps one
   digest. Post-step control outcomes preserve the step-derived tick/halt while keeping the
-  cancelled > deadline > halted reason priority. W2-5, W2-6, W2-7 and W2-8 remain pending.
+  cancelled > deadline > halted reason priority. A later consolidation removed the parallel
+  v1/v2 wire entirely: the server, transport, typed client, MCP adapter, CLI and GUI serve
+  and decode one current contract, with no public API stability policy yet; the MCP protocol
+  stays `2025-03-26` and `_meta` remains accepted for non-version metadata. W2-5, W2-6, W2-7
+  and W2-8 remain pending.
 - **Date:** 2026-11-20.
 - **Baseline of the census:** `origin/main` `b8d63a17349e672ba6945eaba3379cec38cf9d1b`
   (`b8d63a1`). The §1.2/§1.3 counts were measured on a clean extraction of that commit

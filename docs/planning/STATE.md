@@ -43,7 +43,15 @@
   **W2.3a–c** (target `StepOutcome` shape, the single batch primitive/`run_until`/
   `run_cycles`, the typed stop grammar, lock-free `CancelToken`/`RunControl` cancellation
   and the absolute host deadline) and **W2.4a–b** (cheap `status()`/`inspection` split, and
-  the server-side wire v2 with `performed`, `cycles`, `stop_reason`). The checkpoint is
+  the server-side wire v2 with `performed`, `cycles`, `stop_reason`). On 2026-11-28 the
+  parallel v1/v2 wire was collapsed to **one ChronoFork API contract** (the former v2 shape):
+  `ApiVersion`, the `version.rs` module, the v1 result projection, versioned dispatch/error
+  envelopes, the `X-ChronoFork-API` header/`requested_version` refusal and the client
+  probe/selector were removed, so there is one `dispatch`, one result shape and one error
+  envelope; the repair after the first independent review was re-reviewed as **t30 PASS**
+  (t26/t27→t29→t30, with t27 NEEDS_REVISION on documentation). MCP stays `2025-03-26` with
+  `_meta` accepted for non-version metadata, and schema identifiers/persisted formats are
+  preserved. **There is no public API stability policy yet.** The checkpoint is
   **published for external evaluation** (implementation commit `60e5207`, documentation
   commit on the same branch; PR open against `main`, **merge not authorized**), reviewed
   through the t18 verification and the t19→t25 review loop that ended with the **t25 final
@@ -89,9 +97,10 @@
 ## Open Decisions
 
 - W2.3 and W2.4 are implemented and published for external evaluation on
-  `agent/w2-3-2026-11-27` (PR open, not merged); W2.5–W2.8 are the next block only after
-  that evaluation, and W2 is not complete until they land. Do not describe the checkpoint
-  work as merged.
+  `agent/w2-3-2026-11-27` (PR #43 open, not merged), including the **single ChronoFork API
+  contract** (the former v1/v2 selector is historical ADR context only; no public API
+  stability policy yet); W2.5–W2.8 are the next block only after that evaluation, and W2 is
+  not complete until they land. Do not describe the checkpoint work as merged.
 - The W3.1 p95 latency target needs a measured test on a calibrated runner before W3.1
   can be called closed; the scale and no-deadlock behaviour is already covered.
 - Phase 8.5 must have its plan's port-3 rule corrected before execution (plan W5.2
@@ -100,9 +109,10 @@
 ## Blockers
 
 - **None.** W2.1/W2.2 are merged at `cbba190` with the post-merge CI run green. The
-  W2.3a–c/W2.4a–b checkpoint is published on `agent/w2-3-2026-11-27` (implementation
-  commit `60e5207`; PR open, merge not authorized) and awaits the owner's external
-  evaluation; no W2.5+ implementation has started.
+  W2.3a–c/W2.4a–b checkpoint plus the single-wire simplification is published on
+  `agent/w2-3-2026-11-27` (implementation commit `60e5207` and the simplification commit;
+  PR #43 open, merge not authorized) and awaits the owner's external evaluation; no W2.5+
+  implementation has started.
 - **Tracked, not blocking:** W3.4/W3.4a/W3.5 and W5 remain pending as recorded below;
   W3.1's p95 measurement waits on a calibrated runner.
 
@@ -132,9 +142,11 @@
 
 ## Recommended Next Step
 
-Submit the published W2.3a–c/W2.4a–b checkpoint for **external evaluation** (branch
-`agent/w2-3-2026-11-27`, base `cbba190`, implementation commit `60e5207`; the checkpoint PR
-is open against `main` and is **not merged**), then start **W2.5–W2.8** only after that
-evaluation approves the checkpoint. W2 is **not** complete and no merge may be claimed. Do not start 8.5. In parallel, close the W3.1 p95
+Submit the published W2.3a–c/W2.4a–b checkpoint — now including the **single ChronoFork API
+contract** — for **external evaluation** (branch `agent/w2-3-2026-11-27`, base `cbba190`,
+implementation commit `60e5207` plus the single-wire simplification commit; PR #43 is open
+against `main` and is **not merged**), then start **W2.5–W2.8** only after that evaluation
+approves the checkpoint. W2 is **not** complete and no merge may be claimed. There is no
+public API stability policy yet. Do not start 8.5. In parallel, close the W3.1 p95
 evidence gap and continue with W3.4 → W3.4a/W3.5. Keep 8.7/8.8/M9 deferred and M8 open,
 per O-2.

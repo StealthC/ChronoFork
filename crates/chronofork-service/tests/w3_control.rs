@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use chronofork_core::InputFrame;
 use chronofork_service::json::{JsonValue, to_canonical_bytes};
 use chronofork_service::{
-    ApiVersion, AppService, ErrorCode, Principal, Scope, ServiceConfig, ServiceError, ServiceLimits,
+    AppService, ErrorCode, Principal, Scope, ServiceConfig, ServiceError, ServiceLimits,
 };
 use chronofork_sessions::SessionManager;
 use chronofork_test_backend::SyntheticBackendFactory;
@@ -91,8 +91,7 @@ fn dispatch(
 ) -> Result<JsonValue, ServiceError> {
     // The control surface is v2-only by contract: every request in this file declares
     // v2 (ADR-0016 §Compatibility).
-    let bytes =
-        service.dispatch_versioned(principal, &request_bytes(op, &input(text)), ApiVersion::V2)?;
+    let bytes = service.dispatch(principal, &request_bytes(op, &input(text)))?;
     let envelope = chronofork_service::json::parse(&bytes, &limits()).expect("envelope");
     assert_eq!(
         envelope.get("op").and_then(JsonValue::as_str),
@@ -199,7 +198,7 @@ fn a_cancelled_run_is_a_deterministic_prefix_of_the_same_session() {
         let service = Arc::clone(&service);
         let principal = principal.clone();
         let request = Arc::clone(&request);
-        thread::spawn(move || service.dispatch_versioned(&principal, &request, ApiVersion::V2))
+        thread::spawn(move || service.dispatch(&principal, &request))
     };
 
     // Cancellation is issued from this thread while the run holds its session
@@ -309,7 +308,7 @@ fn cancel_is_reachable_while_a_run_holds_another_session() {
     let runner = {
         let service = Arc::clone(&service);
         let principal = principal.clone();
-        thread::spawn(move || service.dispatch_versioned(&principal, &request, ApiVersion::V2))
+        thread::spawn(move || service.dispatch(&principal, &request))
     };
 
     // The other thread reports progress of the first session's run while that run
@@ -455,7 +454,7 @@ fn progress_reports_a_running_operation_from_the_journal_only() {
     let runner = {
         let service = Arc::clone(&service);
         let principal = principal.clone();
-        thread::spawn(move || service.dispatch_versioned(&principal, &request, ApiVersion::V2))
+        thread::spawn(move || service.dispatch(&principal, &request))
     };
 
     let mut last = String::new();
@@ -852,7 +851,6 @@ fn expected_tick_is_checked_under_the_owner_and_rejects_a_stale_tick() {
 fn capability_discovery_reports_the_control_surface_and_its_bounds() {
     let service = service(limits());
     let capabilities = ok(&service, &operator(), "capabilities", "{}");
-    assert_eq!(number(&capabilities, "api_version"), 2);
     let limits = capabilities.get("limits").expect("limits");
     assert_eq!(number(limits, "max_run_wall_ms"), 30_000);
     assert_eq!(number(limits, "max_operation_journal"), 1_024);
@@ -874,16 +872,16 @@ fn capability_discovery_reports_the_control_surface_and_its_bounds() {
 }
 
 #[test]
-fn the_error_envelope_declares_the_version_that_introduces_the_control_codes() {
+fn the_error_envelope_is_one_control_aware_shape() {
     let json = ServiceError::new(ErrorCode::Cancelled, "stopped").to_json();
-    assert_eq!(
-        json.get("wire_version").and_then(JsonValue::as_u64),
-        Some(2)
+    assert!(
+        json.get("wire_version").is_none(),
+        "the envelope carries no wire-version selector"
     );
     assert_eq!(
         json.get("schema").and_then(JsonValue::as_str),
         Some("chronofork.error.v1"),
-        "the schema string is stable; the version is the declared change"
+        "the schema string is a stable format name"
     );
     assert_eq!(
         json.get("error")

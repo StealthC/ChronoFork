@@ -1121,7 +1121,6 @@ pub fn decode_capabilities(bytes: &[u8]) -> Result<CapabilityView, GuiError> {
         &[
             "schema",
             "service_version",
-            "api_version",
             "backend",
             "ops",
             "limits",
@@ -1589,7 +1588,6 @@ mod tests {
             JsonValue::string("chronofork.capabilities.v1"),
         );
         fields.insert("service_version".to_owned(), JsonValue::string("0.1.0"));
-        fields.insert("api_version".to_owned(), JsonValue::int(2));
         fields.insert("backend".to_owned(), backend(flag_config));
         fields.insert(
             "ops".to_owned(),

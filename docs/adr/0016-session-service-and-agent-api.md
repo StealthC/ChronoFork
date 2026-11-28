@@ -499,6 +499,14 @@ rule 1). If a future design needs the dependency table itself to change, that is
 
 ### Compatibility and versioning
 
+> **Superseding amendment (2026-11-28).** ChronoFork has **no public API stability policy
+> yet**. The parallel v1/v2 wire described below — request selectors, the v1 projection,
+> versioned envelopes and the client-side probe — was removed in favour of **one** current
+> contract based on the former v2 shape. The MCP protocol version (`2025-03-26`) and the
+> MCP `_meta` field (accepted for non-version metadata) are unchanged. The paragraphs below
+> retain the historical reasoning and are superseded where they describe two coexisting
+> wire versions.
+
 - Existing 16 operations remain valid unless a later ADR deprecates them; new operations are
   additive.
 - **Wire version and negotiation (F10/V2-5/V3-5/V4-1):** the API wire is **v1 today**; the target
@@ -522,11 +530,12 @@ rule 1). If a future design needs the dependency table itself to change, that is
     behavior is promised;
   - this is the **API wire version**, distinct from the MCP protocol version (`2025-03-26`
     today), whose `2026-07-28` migration stays deferred.
-- **Implementation status (W2.4b, 2026-11-27):** the server side of this matrix is landed:
-  every request is parsed with an explicit `ApiVersion` (absent = v1), v1 keeps the exact
-  v1 shape including `state_hash`, v2 is served only to a `2` request, and an unknown
-  version is refused before dispatch with a typed `unsupported_version` (HTTP header and
-  MCP per-call `_meta`). v2 `session.run` reports `performed`, `cycles` and `stop_reason`
+- **Historical implementation status (W2.4b, 2026-11-27; superseded by the 2026-11-28
+  single-contract amendment):** the server side of this matrix was landed:
+  every request was parsed with an explicit `ApiVersion` (absent = v1; removed by the
+  amendment), v1 kept the exact v1 shape including `state_hash`, v2 was served only to a
+  `2` request, and an unknown version was refused before dispatch with a typed
+  `unsupported_version` (HTTP header and MCP per-call `_meta`). v2 `session.run` reports `performed`, `cycles` and `stop_reason`
   from the batch primitive with a single digest per operation; v2 `session.inspect` uses the
   hash-free status/inspection split. The service deliberately runs **one-step batches** so a
   failed batch publishes exactly the prefix it applied (the batch primitive does not report an
@@ -535,8 +544,8 @@ rule 1). If a future design needs the dependency table itself to change, that is
   v2 `cycles` field in this landing; the **client-side read-only probe/local refusal and the
   broader GUI/typed-client v2 promotion remain W3.6**, so v2 is served but not promoted
   end-to-end. Evidence:
-  `crates/chronofork-transport/tests/w3d_wire_version.rs`,
-  `crates/chronofork-service/tests/w2_wire_v2.rs`,
+  `crates/chronofork-transport/tests/wire_contract.rs` (single contract),
+  `crates/chronofork-service/tests/w2_wire.rs`,
   `crates/chronofork-transport/tests/mcp.rs`.
 - **Changed shapes in v2:** `run` result (adds `performed`, `cycles`, `stop_reason`, request/revision keys
   and the process epoch), the `cancelled`/`deadline` error codes, the service JSON's

@@ -216,7 +216,7 @@ fn post_as(addr: SocketAddr, token: &str, body: &[u8], read_timeout: Duration) -
     let head = format!(
         "POST /v1/ops HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\n\
          Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\
-         X-ChronoFork-API: 2\r\n\r\n",
+         \r\n",
         body.len()
     );
     stream.write_all(head.as_bytes()).expect("write head");

@@ -86,7 +86,7 @@ use chronofork_sessions::{
 
 use crate::auth::Principal;
 use crate::catalog::{Args, CATALOG, OpKind, OpSpec};
-use crate::error::{ErrorCode, ServiceError, WIRE_VERSION};
+use crate::error::{ErrorCode, ServiceError};
 use crate::json::JsonValue;
 use crate::limits::ServiceLimits;
 use crate::runtime::{
@@ -96,7 +96,6 @@ use crate::runtime::{
 };
 use crate::tool::ToolSpec;
 use crate::values::{descriptor_json, hex, optional_name, optional_unsigned, unsigned};
-use crate::version::ApiVersion;
 
 /// Version reported by `capabilities` and MCP `serverInfo`.
 pub const SERVICE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -768,44 +767,8 @@ impl AppService {
     /// Every documented `ErrorCode` can be returned; no error message contains a host
     /// path, ROM bytes or token material.
     pub fn dispatch(&self, principal: &Principal, request: &[u8]) -> Result<Vec<u8>, ServiceError> {
-        self.dispatch_versioned(principal, request, ApiVersion::V1)
-    }
-
-    /// Dispatches one canonical request document for a declared API wire version.
-    ///
-    /// The version is the **request's** declaration (the transport reads it from the
-    /// wire and defaults to v1). It selects the input surface and the result/error
-    /// shape, never the semantics: the same call applies the same mutation on both
-    /// wires (ADR-0016 §Compatibility).
-    ///
-    /// # Errors
-    ///
-    /// Every documented `ErrorCode` can be returned; a v1 request that names a v2-only
-    /// operation or field is rejected **before any work** with `unknown_op` or
-    /// `invalid_request`, and no error message contains a host path, ROM bytes or token
-    /// material.
-    pub fn dispatch_versioned(
-        &self,
-        principal: &Principal,
-        request: &[u8],
-        version: ApiVersion,
-    ) -> Result<Vec<u8>, ServiceError> {
         let document = crate::json::parse(request, &self.limits)?;
         let (op, input) = request_parts(&document)?;
-        if !version.is_v2() && crate::version::is_v2_only_op(op) {
-            // The operation does not exist on the v1 wire: refusing it here is what
-            // keeps a v1 client from depending on a v2-only shape.
-            return Err(ServiceError::new(ErrorCode::UnknownOp, "unknown operation"));
-        }
-        if !version.is_v2() {
-            if let Some(object) = input.as_object() {
-                for key in object.keys() {
-                    if crate::version::is_v2_only_field(key) {
-                        return Err(invalid("unknown field in `input`"));
-                    }
-                }
-            }
-        }
         let spec = crate::catalog::find(op)
             .ok_or_else(|| ServiceError::new(ErrorCode::UnknownOp, "unknown operation"))?;
         if !principal.has_scope(spec.scope) {
@@ -836,9 +799,7 @@ impl AppService {
                     let document = crate::json::parse(&outcome, &self.limits)?;
                     return Err(restore_error(&document));
                 }
-                // The retained outcome is stored in its v2 shape; a v1 retry receives
-                // the v1 projection of the same result.
-                return project_outcome(op, outcome, version, &self.limits);
+                return Ok(outcome);
             }
         };
         if requested_key.is_some() && key.is_none() {
@@ -854,7 +815,7 @@ impl AppService {
         let (value, failed) = match outcome {
             Ok(result) => {
                 let result = if spec.mutating {
-                    self.publish_epoch(result, version)?
+                    self.publish_epoch(result)?
                 } else {
                     result
                 };
@@ -874,13 +835,6 @@ impl AppService {
         }
         let bytes = crate::json::to_canonical_bytes(&value, &self.limits)?;
         self.finish_operation(key.as_deref(), bytes.clone(), failed);
-        // The journal always stores the v2 shape; the response is projected to the
-        // caller's version (v1 removes exactly the fields v2 added).
-        let bytes = if version.is_v2() {
-            bytes
-        } else {
-            project_outcome(op, bytes, version, &self.limits)?
-        };
         if failed {
             // The typed error is returned, not the bytes: `wire` re-serializes it, and
             // the document is identical because both go through the one codec.
@@ -1215,17 +1169,9 @@ impl AppService {
     /// Adds the process epoch to one mutation result.
     ///
     /// The epoch is operational metadata, not emulated state: it tells a caller which
-    /// process's journal a reconciliation result belongs to (ADR-0016 §2). It is added
-    /// to the v2 shape only; a v1 response projects it away, and the journal retains the
-    /// v2 bytes so both wires replay from one stored outcome.
-    fn publish_epoch(
-        &self,
-        result: JsonValue,
-        version: ApiVersion,
-    ) -> Result<JsonValue, ServiceError> {
-        if !version.is_v2() {
-            return Ok(result);
-        }
+    /// process's journal a reconciliation result belongs to (ADR-0016 §2). It is part of
+    /// the single current result shape and of the stored journal outcome.
+    fn publish_epoch(&self, result: JsonValue) -> Result<JsonValue, ServiceError> {
         let JsonValue::Object(mut fields) = result else {
             return Err(ServiceError::internal("mutation result must be an object"));
         };
@@ -1273,7 +1219,6 @@ impl AppService {
         Ok(JsonValue::object([
             ("schema", JsonValue::string("chronofork.capabilities.v1")),
             ("service_version", JsonValue::string(SERVICE_VERSION)),
-            ("api_version", unsigned(WIRE_VERSION)?),
             ("backend", descriptor_json(self.backend())),
             ("ops", JsonValue::Array(ops)),
             ("limits", limits),
@@ -1293,7 +1238,7 @@ impl AppService {
             ),
             // Operational metadata, not emulated state: the epoch identifies the process
             // that owns the journal, so a reconciled result is only trusted while it
-            // matches (ADR-0016 §2). v1 projections remove it.
+            // matches (ADR-0016 §2).
             ("process_epoch", unsigned(self.epoch.value())?),
         ]))
     }
@@ -2463,64 +2408,6 @@ fn stop_reason_of(progress: &OperationProgress) -> Option<String> {
     progress.stop_reason.clone()
 }
 
-/// Projects one canonical response document onto the requested wire version.
-///
-/// The document is `{"op": <name>, "result": {...}}`; a v1 result removes exactly the
-/// fields v2 added (ADR-0016 §Compatibility). Re-serializing keeps the canonical byte
-/// form, so a v1 client and a v2 client each see a stable document.
-fn project_outcome(
-    op: &str,
-    outcome: Vec<u8>,
-    version: ApiVersion,
-    limits: &ServiceLimits,
-) -> Result<Vec<u8>, ServiceError> {
-    if version.is_v2() {
-        return Ok(outcome);
-    }
-    let document = crate::json::parse(&outcome, limits)?;
-    let Some(envelope) = document.as_object() else {
-        return Ok(outcome);
-    };
-    let Some(result) = envelope.get("result") else {
-        return Ok(outcome);
-    };
-    let projected = project_v1_result(op, result.clone());
-    let mut fields = envelope.clone();
-    fields.insert("result".to_owned(), projected);
-    crate::json::to_canonical_bytes(&JsonValue::Object(fields), limits)
-}
-
-/// Removes the v2-only fields from one v1 result, including the list entries.
-fn project_v1_result(op: &str, result: JsonValue) -> JsonValue {
-    let JsonValue::Object(mut fields) = result else {
-        return result;
-    };
-    for name in crate::version::v1_result_fields(op) {
-        fields.remove(*name);
-    }
-    // The operational fields v2 adds to **every** mutation result are projected away
-    // unconditionally: they are not part of the v1 document for any operation.
-    for name in crate::version::V2_ONLY_RESULT_FIELDS {
-        fields.remove(name);
-    }
-    if op == "session.list" {
-        if let Some(JsonValue::Array(entries)) = fields.get("sessions").cloned() {
-            let projected = entries
-                .into_iter()
-                .map(|entry| match entry {
-                    JsonValue::Object(mut row) => {
-                        row.remove("running");
-                        JsonValue::Object(row)
-                    }
-                    other => other,
-                })
-                .collect();
-            fields.insert("sessions".to_owned(), JsonValue::Array(projected));
-        }
-    }
-    JsonValue::Object(fields)
-}
-
 fn request_parts(document: &JsonValue) -> Result<(&str, &JsonValue), ServiceError> {
     let object = document
         .as_object()
@@ -2650,7 +2537,7 @@ mod tests {
 
     use super::{AppService, ServiceConfig, StopReason};
     use crate::auth::{Principal, Scope};
-    use crate::error::{ErrorCode, WIRE_VERSION};
+    use crate::error::ErrorCode;
     use crate::json::{JsonValue, parse, to_canonical_bytes};
     use crate::limits::ServiceLimits;
 
@@ -2800,7 +2687,7 @@ mod tests {
     }
 
     #[test]
-    fn a_completed_run_reports_the_new_v2_shape() {
+    fn a_completed_run_reports_the_current_shape() {
         let service = service(ServiceLimits::default());
         let operator = operator();
         let created = service
@@ -2812,15 +2699,13 @@ mod tests {
             .and_then(|result| result.get("session"))
             .and_then(JsonValue::as_u64)
             .expect("session id");
-        // This test asserts the v2 shape, so it declares v2 instead of the v1 default.
         let run = service
-            .dispatch_versioned(
+            .dispatch(
                 &operator,
                 &document(
                     "session.run",
                     &format!("{{\"session\":{session},\"steps\":4}}"),
                 ),
-                crate::version::ApiVersion::V2,
             )
             .expect("run");
         let result = parse(&run, &ServiceLimits::default()).expect("envelope");
@@ -2835,14 +2720,13 @@ mod tests {
             result.get("elapsed_ms").is_none(),
             "a host duration never enters a reproducible document"
         );
-        // The process epoch **is** published in a v2 mutation result: it is operational
+        // The process epoch **is** published in a mutation result: it is operational
         // metadata a caller reconciles against, and byte comparisons neutralize it
-        // instead of treating it as emulated state (ADR-0016 §2, F2). The v1 shape
-        // projects it away (see the v1 test below).
+        // instead of treating it as emulated state (ADR-0016 §2, F2).
         assert_eq!(
             result.get("process_epoch").and_then(JsonValue::as_u64),
             Some(service.process_epoch()),
-            "the v2 mutation result names the process a reconciliation belongs to"
+            "the mutation result names the process a reconciliation belongs to"
         );
         assert_eq!(
             result.get("max_wall_ms").and_then(JsonValue::as_u64),
@@ -2851,21 +2735,13 @@ mod tests {
     }
 
     #[test]
-    fn capabilities_declare_the_wire_version_and_the_control_limits() {
+    fn capabilities_declare_the_control_limits() {
         let service = service(ServiceLimits::default());
         let bytes = service
-            .dispatch_versioned(
-                &operator(),
-                &document("capabilities", "{}"),
-                crate::version::ApiVersion::V2,
-            )
+            .dispatch(&operator(), &document("capabilities", "{}"))
             .expect("capabilities");
         let envelope = parse(&bytes, &ServiceLimits::default()).expect("envelope");
         let result = envelope.get("result").expect("result");
-        assert_eq!(
-            result.get("api_version").and_then(JsonValue::as_u64),
-            Some(WIRE_VERSION)
-        );
         // The v2 capabilities publishes the process epoch (operational metadata, not
         // emulated state): a client compares it before trusting a reconciled result
         // (ADR-0016 §2).
@@ -2893,120 +2769,15 @@ mod tests {
     }
 
     #[test]
-    fn the_v1_wire_serves_the_original_shapes_and_refuses_v2_surface() {
-        let service = service(ServiceLimits::default());
-        // v1 capabilities: no version marker and no epoch — the pre-ADR-0016 document a
-        // legacy decoder expects.
-        let bytes = service
-            .dispatch(&operator(), &document("capabilities", "{}"))
-            .expect("capabilities");
-        let envelope = parse(&bytes, &ServiceLimits::default()).expect("envelope");
-        let result = envelope.get("result").expect("result");
-        assert!(result.get("api_version").is_none());
-        assert!(result.get("process_epoch").is_none());
-        // The limits table is shared by both wires (it is not a shape addition).
-        assert!(result.get("limits").is_some());
-
-        // v1 run: the original four fields, without the v2 reconciliation additions.
-        let created = service
-            .dispatch(&operator(), &document("session.create", "{}"))
-            .expect("create");
-        let session = parse(&created, &ServiceLimits::default())
-            .expect("envelope")
-            .get("result")
-            .and_then(|result| result.get("session"))
-            .and_then(JsonValue::as_u64)
-            .expect("session id");
-        let run = service
-            .dispatch(
-                &operator(),
-                &document(
-                    "session.run",
-                    &format!("{{\"session\":{session},\"steps\":2}}"),
-                ),
-            )
-            .expect("run");
-        let run = parse(&run, &ServiceLimits::default()).expect("envelope");
-        let run = run.get("result").expect("result");
-        assert_eq!(run.get("steps").and_then(JsonValue::as_u64), Some(2));
-        assert!(run.get("performed").is_none());
-        assert!(run.get("stop_reason").is_none());
-        assert!(run.get("revision").is_none());
-        assert!(run.get("max_wall_ms").is_none());
-
-        // A v2-only operation does not exist on the v1 wire.
-        assert_eq!(
-            service
-                .dispatch(&operator(), &document("session.progress", "{}"))
-                .expect_err("v2-only op")
-                .code(),
-            ErrorCode::UnknownOp
-        );
-        // A v2-only input field is not part of a v1 request.
-        assert_eq!(
-            service
-                .dispatch(
-                    &operator(),
-                    &document("session.create", "{\"operation_id\":7}"),
-                )
-                .expect_err("v2-only field")
-                .code(),
-            ErrorCode::InvalidRequest
-        );
-        // The same calls are accepted when the request declares v2.
-        assert!(
-            service
-                .dispatch_versioned(
-                    &operator(),
-                    &document("session.create", "{\"operation_id\":7}"),
-                    crate::version::ApiVersion::V2,
-                )
-                .is_ok()
-        );
-        assert_eq!(
-            service
-                .dispatch_versioned(
-                    &operator(),
-                    // A key no request ever used: the control read reports an unknown
-                    // outcome rather than inventing one (the key `7` above belongs to
-                    // the create and would legitimately replay its journaled progress).
-                    &document("session.progress", "{\"operation\":999}"),
-                    crate::version::ApiVersion::V2,
-                )
-                .expect_err("unknown operation id")
-                .code(),
-            ErrorCode::UnknownOutcome
-        );
-    }
-
-    #[test]
-    fn the_api_version_selector_round_trips_and_rejects_unknown_values() {
-        assert_eq!(
-            crate::version::ApiVersion::parse("1"),
-            Some(crate::version::ApiVersion::V1)
-        );
-        assert_eq!(
-            crate::version::ApiVersion::parse(" 2 "),
-            Some(crate::version::ApiVersion::V2)
-        );
-        assert_eq!(crate::version::ApiVersion::parse("3"), None);
-        assert_eq!(crate::version::ApiVersion::parse(""), None);
-        assert_eq!(crate::version::ApiVersion::V1.number(), 1);
-        assert_eq!(crate::version::ApiVersion::V2.number(), 2);
-        assert!(crate::version::ApiVersion::V2.is_v2());
-        assert!(!crate::version::ApiVersion::V1.is_v2());
-    }
-
-    #[test]
-    fn an_error_envelope_declares_its_wire_version() {
+    fn an_error_envelope_has_one_shape() {
         let service = service(ServiceLimits::default());
         let error = service
             .dispatch(&operator(), &document("session.nope", "{}"))
             .expect_err("unknown op");
         let json = error.to_json();
-        assert_eq!(
-            json.get("wire_version").and_then(JsonValue::as_u64),
-            Some(WIRE_VERSION)
+        assert!(
+            json.get("wire_version").is_none(),
+            "there is no version selector in the envelope"
         );
         assert_eq!(
             json.get("schema").and_then(JsonValue::as_str),

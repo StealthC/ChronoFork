@@ -196,6 +196,25 @@ fn call_tool(name: &str, arguments: &str) -> HttpResponse {
     rpc(&request)
 }
 
+/// Replaces the operational process epoch so two service processes compare byte for byte.
+fn normalized_epoch(bytes: &[u8]) -> Vec<u8> {
+    let limits = ServiceLimits::default();
+    let document = parse(bytes, &limits).expect("canonical document");
+    let JsonValue::Object(mut root) = document else {
+        return bytes.to_vec();
+    };
+    if root.contains_key("process_epoch") {
+        root.insert("process_epoch".to_owned(), JsonValue::int(0));
+    }
+    if let Some(JsonValue::Object(result)) = root.get_mut("result") {
+        if result.contains_key("process_epoch") {
+            result.insert("process_epoch".to_owned(), JsonValue::int(0));
+        }
+    }
+    chronofork_service::json::to_canonical_bytes(&JsonValue::Object(root), &limits)
+        .expect("canonical bytes")
+}
+
 fn text_of(result: &JsonValue) -> (&str, bool) {
     let content = result
         .get("content")
@@ -390,15 +409,41 @@ fn tools_call_carries_the_service_envelope_bytes_verbatim() {
     let (text, is_error) = text_of(&result);
     assert!(!is_error, "a successful operation is not an error");
     assert_eq!(
-        text.as_bytes(),
-        direct_bytes,
-        "the text is the exact envelope"
+        normalized_epoch(text.as_bytes()),
+        normalized_epoch(&direct_bytes),
+        "the text is the exact envelope (epoch normalized)"
     );
     // The text is the canonical envelope, not a paraphrase.
     let envelope = parse(text.as_bytes(), &limits()).expect("envelope");
     assert_eq!(
         envelope.get("op").and_then(JsonValue::as_str),
         Some("capabilities")
+    );
+}
+
+#[test]
+fn tools_call_accepts_non_version_meta_metadata() {
+    // `_meta` remains the MCP per-call metadata slot; a client may put non-version
+    // metadata there, and the server must neither reject it nor read a ChronoFork version
+    // out of it.
+    let response = rpc(
+        r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"capabilities","arguments":{},"_meta":{"trace":"abc","chronofork/api":"99","nested":{"a":1}}}}"#,
+    );
+    assert_eq!(response.status, 200);
+    let result = response.result();
+    let (text, is_error) = text_of(&result);
+    assert!(!is_error, "the call succeeded with metadata present");
+    let envelope = parse(text.as_bytes(), &ServiceLimits::default()).expect("envelope");
+    assert_eq!(
+        envelope.get("op").and_then(JsonValue::as_str),
+        Some("capabilities")
+    );
+    assert!(
+        envelope
+            .get("result")
+            .and_then(|result| result.get("api_version"))
+            .is_none(),
+        "the ignored metadata did not resurrect a version selector"
     );
 }
 
@@ -452,6 +497,8 @@ fn malformed_tools_call_params_are_invalid_params() {
         r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"seconds"}}"#,
         r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"capabilities","arguments":[]}}"#,
         r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"capabilities","arguments":{},"extra":1}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"capabilities","arguments":{},"_meta":"trace"}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"capabilities","arguments":{},"_meta":[1]}}"#,
         r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":[]}"#,
     ] {
         let response = rpc(request);

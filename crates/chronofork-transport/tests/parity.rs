@@ -254,10 +254,9 @@ impl Run<'_> {
 
     fn call(&mut self, label: &str, op: &str, input: JsonValue) -> Outcome {
         let outcome = self.surface.invoke(op, &input);
-        // Parity is asserted modulo the operational fields (ADR-0016 §Compatibility/§2):
-        // `wire_version` is the per-request version marker and `process_epoch` is the
-        // process identity. Neither is part of the result document's meaning, and the
-        // three surfaces legitimately answer with different version markers.
+        // Parity is asserted modulo the operational `process_epoch`: it is the process
+        // identity, not part of the result document's meaning, and the three surfaces are
+        // distinct service processes.
         self.steps.push(Step {
             label: label.to_owned(),
             bytes: outcome.bytes.clone(),
@@ -278,11 +277,11 @@ impl Run<'_> {
     }
 }
 
-/// Removes the operational-only fields that legitimately differ between surfaces.
+/// Removes the operational-only field that legitimately differs between surfaces.
 ///
-/// `wire_version` records which API version answered the request and `process_epoch`
-/// identifies the process that owns the journal; both are metadata, not result data
-/// (ADR-0016 §2/§Compatibility), so byte parity is asserted on everything else.
+/// `process_epoch` identifies the process that owns the journal; it is operational
+/// metadata, not result data (ADR-0016 §2), so byte parity is asserted on everything
+/// else.
 fn operational_normalized(bytes: &[u8]) -> Vec<u8> {
     let limits = limits();
     let Ok(document) = parse(bytes, &limits) else {
@@ -291,7 +290,6 @@ fn operational_normalized(bytes: &[u8]) -> Vec<u8> {
     let JsonValue::Object(mut root) = document else {
         return bytes.to_vec();
     };
-    root.remove("wire_version");
     if let Some(JsonValue::Object(result)) = root.get_mut("result") {
         if result.contains_key("process_epoch") {
             result.insert("process_epoch".to_owned(), JsonValue::int(0));

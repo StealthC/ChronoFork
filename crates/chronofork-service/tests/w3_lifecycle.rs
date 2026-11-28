@@ -26,7 +26,7 @@ use chronofork_backend_api::{
 use chronofork_core::{InputFrame, StateHash};
 use chronofork_service::json::{JsonValue, to_canonical_bytes};
 use chronofork_service::{
-    ApiVersion, AppService, ErrorCode, Principal, Scope, ServiceConfig, ServiceError, ServiceLimits,
+    AppService, ErrorCode, Principal, Scope, ServiceConfig, ServiceError, ServiceLimits,
 };
 use chronofork_test_backend::SyntheticBackendFactory;
 
@@ -61,10 +61,9 @@ fn dispatch(
     op: &str,
     text: &str,
 ) -> Result<JsonValue, ServiceError> {
-    // The lifecycle surface is v2-only by contract (`session.reap` and the v2 result
-    // fields), so every request in this file declares v2 (ADR-0016 §Compatibility).
-    let bytes =
-        service.dispatch_versioned(principal, &request_bytes(op, &input(text)), ApiVersion::V2)?;
+    // The lifecycle surface (`session.reap` and the current result fields) is part of
+    // the single ChronoFork contract (ADR-0016 §2).
+    let bytes = service.dispatch(principal, &request_bytes(op, &input(text)))?;
     let envelope = chronofork_service::json::parse(&bytes, &limits()).expect("envelope");
     assert_eq!(
         envelope.get("op").and_then(JsonValue::as_str),

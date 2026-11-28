@@ -170,7 +170,6 @@ fn capability_result() -> Vec<u8> {
         "capabilities",
         JsonValue::object([
             ("schema", JsonValue::string("chronofork.capabilities.v1")),
-            ("api_version", JsonValue::int(2)),
             ("service_version", JsonValue::string("0.1.0")),
             ("backend", descriptor(false, false)),
             ("ops", JsonValue::Array(Vec::new())),

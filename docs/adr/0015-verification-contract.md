@@ -63,6 +63,11 @@
   accepted the new v2 `cycles` field as part of this landing; the broader **client-side
   probe/local refusal and GUI v2 promotion are W3.6**, so v2 is served but not promoted
   end-to-end. The MCP protocol version stays `2025-03-26`.
+  **Superseding amendment (2026-11-28):** the parallel v1/v2 selector, projections and
+  versioned envelopes were removed. ChronoFork serves **one** current contract (the shape
+  above, including `state_hash`); it has **no public API stability policy yet**. The earlier
+  version-negotiation text is kept as historical decision context, not as a current
+  compatibility promise.
   **W2.5–W2.8** are not implemented. Evidence:
   `crates/chronofork-backend-api/src/traits.rs` (the `StepOutcome` compile-fail doctest
   pins the absence of the digest field),

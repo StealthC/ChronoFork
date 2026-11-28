@@ -1,4 +1,4 @@
-//! W2.4b — server-side ChronoFork API v2 shape: cycles, inspect split, one hash.
+//! W2 wire contract — the single ChronoFork API shape: batch fields, inspect split, one hash.
 
 use std::error::Error;
 use std::sync::Arc;
@@ -10,7 +10,7 @@ use chronofork_backend_api::{
 };
 use chronofork_core::{InputFrame, StateHash};
 use chronofork_service::json::{JsonValue, parse};
-use chronofork_service::{ApiVersion, AppService, Principal, Scope, ServiceConfig, ServiceLimits};
+use chronofork_service::{AppService, Principal, Scope, ServiceConfig, ServiceLimits};
 use chronofork_test_backend::SyntheticBackendFactory;
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -81,15 +81,10 @@ fn principal() -> Principal {
     Principal::new("operator", [Scope::Read, Scope::Write])
 }
 
-fn dispatch(
-    service: &AppService,
-    version: ApiVersion,
-    op: &str,
-    input: &str,
-) -> Result<JsonValue, Box<dyn Error>> {
+fn dispatch(service: &AppService, op: &str, input: &str) -> Result<JsonValue, Box<dyn Error>> {
     let request = format!("{{\"op\":\"{op}\",\"input\":{input}}}");
     let bytes = service
-        .dispatch_versioned(&principal(), request.as_bytes(), version)
+        .dispatch(&principal(), request.as_bytes())
         .map_err(|error| format!("{op}: {error}"))?;
     Ok(parse(&bytes, &limits())?)
 }
@@ -108,7 +103,7 @@ fn number(value: &JsonValue, field: &str) -> Result<u64, Box<dyn Error>> {
 }
 
 #[test]
-fn v2_run_exposes_batch_fields_and_one_hash() -> TestResult {
+fn the_single_run_shape_exposes_batch_fields_and_one_hash() -> TestResult {
     let factory = SyntheticBackendFactory::default();
     let descriptor = factory.descriptor().clone();
     let hashes = Arc::new(AtomicUsize::new(0));
@@ -122,42 +117,32 @@ fn v2_run_exposes_batch_fields_and_one_hash() -> TestResult {
         artifacts_root: None,
         limits: limits(),
     })?;
-    dispatch(&service, ApiVersion::V2, "session.create", "{}")?;
+    dispatch(&service, "session.create", "{}")?;
     hashes.store(0, Ordering::SeqCst);
 
-    let run = dispatch(
-        &service,
-        ApiVersion::V2,
-        "session.run",
-        "{\"session\":1,\"steps\":25}",
-    )?;
+    let run = dispatch(&service, "session.run", "{\"session\":1,\"steps\":25}")?;
     let run = result(&run, "session.run")?;
     assert_eq!(number(run, "performed")?, 25);
     assert_eq!(number(run, "steps")?, 25);
     assert!(
         number(run, "cycles")? > 0,
-        "v2 run reports the batch cycle count"
+        "the run reports the batch cycle count"
     );
     assert_eq!(
         run.get("stop_reason").and_then(JsonValue::as_str),
         Some("completed")
     );
-    assert!(run.get("state_hash").is_some(), "v1/v2 keep state_hash");
+    assert!(run.get("state_hash").is_some(), "the run keeps state_hash");
     assert_eq!(
         hashes.load(Ordering::SeqCst),
         1,
         "the run hashes once per operation, not per step"
     );
 
-    // v2 inspect is served through the split with the documented machine shape and
-    // also hashes exactly once.
+    // Inspect is served through the split with the documented machine shape and also
+    // hashes exactly once.
     hashes.store(0, Ordering::SeqCst);
-    let inspect = dispatch(
-        &service,
-        ApiVersion::V2,
-        "session.inspect",
-        "{\"session\":1}",
-    )?;
+    let inspect = dispatch(&service, "session.inspect", "{\"session\":1}")?;
     let inspect = result(&inspect, "session.inspect")?;
     let machine = inspect.get("machine").ok_or("machine object")?;
     assert!(machine.get("tick").is_some());
@@ -169,57 +154,9 @@ fn v2_run_exposes_batch_fields_and_one_hash() -> TestResult {
     assert_eq!(
         hashes.load(Ordering::SeqCst),
         1,
-        "inspect hashes once for its v1/v2 state_hash field"
+        "inspect hashes once for its state_hash field"
     );
 
-    // The v1 projection still removes the batch-only fields.
-    let v1 = dispatch(
-        &service,
-        ApiVersion::V1,
-        "session.inspect",
-        "{\"session\":1}",
-    )?;
-    let v1_machine = result(&v1, "session.inspect")?
-        .get("machine")
-        .ok_or("v1 machine")?
-        .clone();
-    assert_eq!(
-        v1_machine.get("tick").and_then(JsonValue::as_u64),
-        machine.get("tick").and_then(JsonValue::as_u64)
-    );
-    Ok(())
-}
-
-#[test]
-fn v1_run_shape_has_no_v2_fields() -> TestResult {
-    let service = AppService::new(ServiceConfig {
-        factory: Arc::new(SyntheticBackendFactory::default()),
-        storage_root: None,
-        artifacts_root: None,
-        limits: limits(),
-    })?;
-    dispatch(&service, ApiVersion::V1, "session.create", "{}")?;
-    let run = dispatch(
-        &service,
-        ApiVersion::V1,
-        "session.run",
-        "{\"session\":1,\"steps\":5}",
-    )?;
-    let run = result(&run, "session.run")?;
-    assert_eq!(number(run, "steps")?, 5);
-    for absent in [
-        "performed",
-        "cycles",
-        "stop_reason",
-        "revision",
-        "max_wall_ms",
-    ] {
-        assert!(
-            run.get(absent).is_none(),
-            "the v1 run shape must not leak `{absent}`"
-        );
-    }
-    assert!(run.get("state_hash").is_some());
     Ok(())
 }
 
@@ -238,14 +175,13 @@ fn expected_tick_uses_status_and_one_digest() -> TestResult {
         artifacts_root: None,
         limits: limits(),
     })?;
-    dispatch(&service, ApiVersion::V2, "session.create", "{}")?;
+    dispatch(&service, "session.create", "{}")?;
     hashes.store(0, Ordering::SeqCst);
 
     // A matching expected_tick precondition is answered from the hash-free status, so the
     // successful run keeps exactly the one final response digest.
     let run = dispatch(
         &service,
-        ApiVersion::V2,
         "session.run",
         "{\"session\":1,\"steps\":3,\"expected_tick\":0}",
     )?;
@@ -261,7 +197,7 @@ fn expected_tick_uses_status_and_one_digest() -> TestResult {
     hashes.store(0, Ordering::SeqCst);
     let request =
         b"{\"op\":\"session.run\",\"input\":{\"session\":1,\"steps\":2,\"expected_tick\":999}}";
-    let error = match service.dispatch_versioned(&principal(), request, ApiVersion::V2) {
+    let error = match service.dispatch(&principal(), request) {
         Ok(_) => return Err("the stale expected_tick must be rejected".into()),
         Err(error) => error,
     };
@@ -273,12 +209,7 @@ fn expected_tick_uses_status_and_one_digest() -> TestResult {
     );
 
     // Zero steps were applied: the tick is still the post-run tick.
-    let inspect = dispatch(
-        &service,
-        ApiVersion::V2,
-        "session.inspect",
-        "{\"session\":1}",
-    )?;
+    let inspect = dispatch(&service, "session.inspect", "{\"session\":1}")?;
     let machine = result(&inspect, "session.inspect")?
         .get("machine")
         .ok_or("machine")?;
