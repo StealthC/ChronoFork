@@ -89,8 +89,9 @@ fn dispatch(
     op: &str,
     text: &str,
 ) -> Result<JsonValue, ServiceError> {
-    // The control surface is v2-only by contract: every request in this file declares
-    // v2 (ADR-0016 §Compatibility).
+    // Every request in this file uses the single ChronoFork API contract: the former
+    // v1/v2 selector was removed on 2026-11-28 (ADR-0016 amendment), and the control
+    // surface is part of that one contract (ADR-0016 §2).
     let bytes = service.dispatch(principal, &request_bytes(op, &input(text)))?;
     let envelope = chronofork_service::json::parse(&bytes, &limits()).expect("envelope");
     assert_eq!(

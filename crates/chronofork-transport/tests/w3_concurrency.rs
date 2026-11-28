@@ -7,9 +7,9 @@
 //! step on session 1 and proves that `session.list` and `session.inspect` of
 //! session 2 are served while it is parked, within the typed client's read timeout.
 //!
-//! Every request declares API wire v2: the `running` marker and the control surface
-//! are v2-only shapes (ADR-0016 §Compatibility), so a request without the header would
-//! be answered with the v1 shape and could not observe them.
+//! Every request uses the single ChronoFork API contract: the `running` marker and the
+//! control surface are part of that one contract (ADR-0016 §2), and the former v1/v2
+//! selector was removed on 2026-11-28 (ADR-0016 amendment).
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
