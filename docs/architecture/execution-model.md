@@ -352,6 +352,19 @@ The payload is opaque. Decoding validates magic, version, lengths, UTF-8 strings
 checksum and trailing bytes. Version mismatch is an explicit error, not a
 best-effort parse.
 
+`BackendSnapshot.payload` is an `Arc<Vec<u8>>`: cloning a snapshot or a checkpoint record
+shares the payload bytes, and equality/hashing compare the bytes (never pointer identity).
+The serialized payload and outer checkpoint format are unchanged. On the producing side the
+Mega Drive serializer writes the canonical body into a reused per-machine scratch buffer
+(behind `RefCell`, `Send` but not shared across threads) and hashes the `STATE_MAGIC`-prefixed
+bytes in place, so verified hashing and snapshot capture do not allocate a second framing
+buffer. The ordinary digest-free `step` builds no body and is unaffected. `Session::initial_state`
+remains an owned `BackendSnapshot` (deferred: with the shared payload its clone is one `Arc`
+bump), and `reap()` remains unimplemented (deferred to W3.3; no measured W2.5 win). A fork
+still restores the payload and produces a fresh child initial snapshot, and `adopt_snapshot`
+still serializes the record to measure length; the net effect of the sharing and of the
+in-place hashing is a W2.7 measurement, not a claim made here.
+
 ## Host time and nondeterminism policy
 
 - Host time may be used for logging, timeouts and UI, never as an implicit hardware

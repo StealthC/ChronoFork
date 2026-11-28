@@ -68,7 +68,21 @@
   above, including `state_hash`); it has **no public API stability policy yet**. The earlier
   version-negotiation text is kept as historical decision context, not as a current
   compatibility promise.
-  **W2.5–W2.8** are not implemented. Evidence:
+  **W2.5b** landed the narrow buffer work: `BackendSnapshot.payload` is an
+  `Arc<Vec<u8>>` (value equality; no pointer-identity semantics), so snapshot and checkpoint
+  **record clones** share the payload allocation instead of copying it. A fork still restores
+  the payload and produces a fresh child initial snapshot, and `adopt_snapshot` still
+  serializes the record to measure its length (session.rs); the sharing claim covers record
+  clones only. The Mega Drive serializer writes the canonical body into a reused per-machine
+  scratch buffer with the `STATE_MAGIC` prefix hashed in place (no second framing allocation,
+  no lock on the ordinary path). The serialized payload/checkpoint bytes are unchanged. The
+  net effect of the sharing and of replacing the codegen-motivated direct hash path is a
+  **W2.7** measurement, per the design. `Arc<BackendSnapshot>` for
+  `Session::initial_state` is **deferred**: with a shared payload the remaining clone is one
+  `Arc` bump, so a type change is not justified by the measurement. `reap()` is **not
+  implemented**: the t32 baseline found no W2.5 performance win and the registry already
+  holds `Arc<Mutex<Session>>`; safe removal remains a W3.3/owner integration concern.
+  **W2.6–W2.8** are not implemented. Evidence:
   `crates/chronofork-backend-api/src/traits.rs` (the `StepOutcome` compile-fail doctest
   pins the absence of the digest field),
   `crates/chronofork-backend-api/tests/w2_verified.rs` (`verified_step_hashes_exactly_once_per_step`),

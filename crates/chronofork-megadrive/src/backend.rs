@@ -122,6 +122,7 @@
 //! instruction-quantum knob and the master-cycle timeline is never changed
 //! implicitly.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use crate::vdp::{CRAM_WORDS, HIGHLIGHT_FLAG, SHADOW_FLAG};
@@ -405,6 +406,9 @@ impl MegadriveFactory {
             mixer: AudioMixer::for_video_standard(self.video),
             pending_audio: None,
             pending_frame: None,
+            scratch: RefCell::new(Vec::with_capacity(
+                STATE_MAGIC.len() + FIXED_STATE_BODY_LEN + SCHEDULER_MAX_SNAPSHOT_LEN,
+            )),
         })
     }
 }
@@ -451,6 +455,12 @@ pub struct MegadriveBackend {
     pending_audio: Option<chronofork_backend_api::AudioChunk>,
     /// Bounded one-frame media queue; derived output, never serialized.
     pending_frame: Option<VideoFrame>,
+    /// Reused canonical state-body buffer for hashing/snapshot serialization.
+    ///
+    /// `Backend` is `Send` but not `Sync`, and the session layer serializes access
+    /// with `&mut self`; the cell only gives a `&self` read its own scratch. The
+    /// buffer is cleared at entry, so a stale tail can never enter a digest.
+    scratch: RefCell<Vec<u8>>,
 }
 
 impl MegadriveBackend {
@@ -590,7 +600,9 @@ impl MegadriveBackend {
     ///
     /// [`Self::snapshot`] calls this once and derives both the payload and the
     /// state hash from the returned bytes.
-    fn state_body_bytes(&self) -> Vec<u8> {
+    /// Visits the borrowed canonical view once, so every serializer uses one
+    /// construction of the field value sources.
+    fn visit_state_view<T>(&self, visit: impl FnOnce(&StateView<'_>) -> T) -> T {
         let (d, a, pc, sr, halted) = self.cpu.snapshot_state();
         let (usp, ssp, stopped, cycles) = self.cpu.extended_state();
         let vdp = self.bus.vdp().snapshot_bytes();
@@ -599,7 +611,7 @@ impl MegadriveBackend {
         let ym = self.bus.ym().snapshot_bytes();
         let psg = self.bus.psg().snapshot_bytes();
         let mixer = self.mixer.snapshot_bytes();
-        state_body(&StateView {
+        visit(&StateView {
             d: &d,
             a: &a,
             pc,
@@ -632,48 +644,16 @@ impl MegadriveBackend {
 
     /// Hashes the canonical state for a step outcome and restore validation.
     ///
-    /// This is the per-step hot path. The view construction and hashing stay in
-    /// one chain: routing them through [`Self::state_body_bytes`] was measured
-    /// ~18% slower in `bench_step` because the extra boundary changed codegen.
-    /// The serialized field layout still has exactly one writer,
-    /// [`state_body`].
+    /// The scratch buffer is reused across calls and the `STATE_MAGIC` prefix is
+    /// written into it, so hashing allocates nothing after the first call. The
+    /// field layout still has exactly one writer, [`write_state_fields`].
     fn state_hash(&self) -> StateHash {
-        let (d, a, pc, sr, halted) = self.cpu.snapshot_state();
-        let (usp, ssp, stopped, cycles) = self.cpu.extended_state();
-        let vdp = self.bus.vdp().snapshot_bytes();
-        let scheduler = self.scheduler.snapshot_bytes();
-        let z80 = self.z80.snapshot_bytes();
-        let ym = self.bus.ym().snapshot_bytes();
-        let psg = self.bus.psg().snapshot_bytes();
-        let mixer = self.mixer.snapshot_bytes();
-        state_hash_for(&StateView {
-            d: &d,
-            a: &a,
-            pc,
-            sr,
-            halted,
-            usp,
-            ssp,
-            cpu_cycles: cycles,
-            stopped,
-            tick: self.tick,
-            ram: self.bus.ram(),
-            vdp: &vdp,
-            banks: &self.bus.cartridge().banks(),
-            sram_control: self.bus.cartridge().sram_control(),
-            sram: self.bus.cartridge().sram(),
-            tmss_model: self.bus.tmss().model(),
-            tmss_locked: self.bus.tmss().locked(),
-            scheduler: &scheduler,
-            z80: &z80,
-            z80_ram: self.bus.z80_ram(),
-            z80_credit: self.z80_credit,
-            arbitration: self.bus.arbitration(),
-            z80_bank: self.bus.z80_bank(),
-            io_control: self.bus.io_control(),
-            ym: &ym,
-            psg: &psg,
-            mixer: &mixer,
+        self.visit_state_view(|view| {
+            let mut scratch = self.scratch.borrow_mut();
+            scratch.clear();
+            scratch.extend_from_slice(STATE_MAGIC);
+            write_state_fields(view, &mut scratch);
+            hash_bytes(&scratch)
         })
     }
 
@@ -1070,19 +1050,26 @@ impl Backend for MegadriveBackend {
     }
 
     fn snapshot(&self) -> Result<BackendSnapshot, BackendError> {
-        // Serialize the canonical state body once, then derive both the payload
-        // and the state hash from it. Taking the snapshot therefore costs one
-        // full-state serialization, not two.
-        let body = self.state_body_bytes();
-        Ok(BackendSnapshot::new(
-            self.descriptor.id().clone(),
-            self.descriptor.version(),
-            BACKEND_SNAPSHOT_FORMAT_VERSION,
-            self.tick,
-            self.config_hash,
-            hash_state_body(&body),
-            payload_from_body(&body),
-        ))
+        // One field serialization into the reused scratch: the state hash is taken
+        // from the `STATE_MAGIC`-prefixed bytes and the payload copies the body out
+        // (a snapshot must outlive the scratch). No second full-state serializer.
+        Ok(self.visit_state_view(|view| {
+            let mut scratch = self.scratch.borrow_mut();
+            scratch.clear();
+            scratch.extend_from_slice(STATE_MAGIC);
+            write_state_fields(view, &mut scratch);
+            let state_hash = hash_bytes(&scratch);
+            let payload = payload_from_body(&scratch[STATE_MAGIC.len()..]);
+            BackendSnapshot::new(
+                self.descriptor.id().clone(),
+                self.descriptor.version(),
+                BACKEND_SNAPSHOT_FORMAT_VERSION,
+                self.tick,
+                self.config_hash,
+                state_hash,
+                payload,
+            )
+        }))
     }
 
     fn restore(&mut self, snapshot: &BackendSnapshot) -> Result<(), BackendError> {
@@ -1692,61 +1679,49 @@ struct StateView<'a> {
 /// nine-bit Z80 bank register, the fixed-length YM2612, PSG and mixer
 /// snapshots. The payload prefixes [`PAYLOAD_MAGIC`] and [`PAYLOAD_VERSION`]; the
 /// state hash prefixes [`STATE_MAGIC`]. Both must consume these exact bytes.
-fn state_body(state: &StateView<'_>) -> Vec<u8> {
-    let mut body = Writer::with_capacity(
-        32 + 32
-            + 4
-            + 2
-            + 1
-            + 8
-            + 4
-            + 4
-            + 8
-            + 1
-            + state.ram.len()
-            + state.vdp.len()
-            + 14
-            + 1
-            + state.sram.len()
-            + 2
-            + state.scheduler.len()
-            + AUDIO_STATE_TAIL_LEN,
-    );
+fn write_state_fields(state: &StateView<'_>, out: &mut Vec<u8>) {
     for value in state.d {
-        body.write_u32_be(*value);
+        out.extend_from_slice(&value.to_be_bytes());
     }
     for value in state.a {
-        body.write_u32_be(*value);
+        out.extend_from_slice(&value.to_be_bytes());
     }
-    body.write_u32_be(state.pc);
-    body.write_u16_be(state.sr);
-    body.write_u8(u8::from(state.halted));
-    body.write_u64_be(state.tick.raw());
-    body.write_u32_be(state.usp);
-    body.write_u32_be(state.ssp);
-    body.write_u64_be(state.cpu_cycles);
-    body.write_u8(u8::from(state.stopped));
-    body.write_bytes(state.ram);
-    body.write_bytes(state.vdp);
+    out.extend_from_slice(&state.pc.to_be_bytes());
+    out.extend_from_slice(&state.sr.to_be_bytes());
+    out.push(u8::from(state.halted));
+    out.extend_from_slice(&state.tick.raw().to_be_bytes());
+    out.extend_from_slice(&state.usp.to_be_bytes());
+    out.extend_from_slice(&state.ssp.to_be_bytes());
+    out.extend_from_slice(&state.cpu_cycles.to_be_bytes());
+    out.push(u8::from(state.stopped));
+    out.extend_from_slice(state.ram);
+    out.extend_from_slice(state.vdp);
     for bank in state.banks {
-        body.write_u16_be(*bank);
+        out.extend_from_slice(&bank.to_be_bytes());
     }
-    body.write_u8(state.sram_control);
-    body.write_bytes(state.sram);
-    body.write_u8(tmss_model_code(state.tmss_model));
-    body.write_u8(u8::from(state.tmss_locked));
-    body.write_bytes(state.scheduler);
-    body.write_bytes(state.z80);
-    body.write_bytes(state.z80_ram);
-    body.write_u64_be(state.z80_credit);
-    body.write_u8(u8::from(state.arbitration.requested()));
-    body.write_u8(u8::from(state.arbitration.reset_asserted()));
-    body.write_u16_be(state.z80_bank);
-    body.write_bytes(state.io_control);
-    body.write_bytes(state.ym);
-    body.write_bytes(state.psg);
-    body.write_bytes(state.mixer);
-    body.into_bytes()
+    out.push(state.sram_control);
+    out.extend_from_slice(state.sram);
+    out.push(tmss_model_code(state.tmss_model));
+    out.push(u8::from(state.tmss_locked));
+    out.extend_from_slice(state.scheduler);
+    out.extend_from_slice(state.z80);
+    out.extend_from_slice(state.z80_ram);
+    out.extend_from_slice(&state.z80_credit.to_be_bytes());
+    out.push(u8::from(state.arbitration.requested()));
+    out.push(u8::from(state.arbitration.reset_asserted()));
+    out.extend_from_slice(&state.z80_bank.to_be_bytes());
+    out.extend_from_slice(state.io_control);
+    out.extend_from_slice(state.ym);
+    out.extend_from_slice(state.psg);
+    out.extend_from_slice(state.mixer);
+}
+
+/// The one writer of the canonical state field layout.
+fn state_body(state: &StateView<'_>) -> Vec<u8> {
+    let mut body =
+        Vec::with_capacity(STATE_MAGIC.len() + FIXED_STATE_BODY_LEN + SCHEDULER_MAX_SNAPSHOT_LEN);
+    write_state_fields(state, &mut body);
+    body
 }
 
 fn payload_from_body(body: &[u8]) -> Vec<u8> {
@@ -4257,6 +4232,28 @@ mod tests {
             snapshot.state_hash(),
             "state hash must be hash(STATE_MAGIC + payload state body)"
         );
+    }
+
+    #[test]
+    fn payload_bytes_equal_across_the_arc_change() {
+        let mut machine = factory().create_machine().expect("machine");
+        for _ in 0..6 {
+            machine.step(InputFrame::NEUTRAL).expect("step");
+        }
+        let snapshot = machine.snapshot().expect("snapshot");
+        assert_eq!(snapshot.payload().len(), 206_261);
+        assert_eq!(
+            chronofork_core::hash_bytes(snapshot.payload()).to_hex(),
+            "4984f60e1eaaccd4263024eb803560f0989d0fe0a366f112b2a53bd6aa3edab9",
+            "the Arc payload must carry the same bytes as the pre-Arc golden"
+        );
+        assert_eq!(snapshot.payload_arc().as_slice(), snapshot.payload());
+        let cloned = snapshot.clone();
+        assert_eq!(cloned.payload(), snapshot.payload());
+        assert!(std::sync::Arc::ptr_eq(
+            snapshot.payload_arc(),
+            cloned.payload_arc()
+        ));
     }
 
     #[test]
