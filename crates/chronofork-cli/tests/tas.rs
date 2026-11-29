@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use chronofork_core::{StateHash, Tick, hash_bytes};
-use chronofork_sessions::{Movie, MovieStep};
+use chronofork_sessions::{MOVIE_POLICY_EVERY_STEP, Movie, MovieStep, V3_MOVIE_FORMAT_VERSION};
 
 type TestResult = Result<(), Box<dyn Error>>;
 /// One parsed `key=value` record block.
@@ -2283,6 +2283,52 @@ fn corrupt_v2_movies_are_rejected_with_typed_diagnostics() -> TestResult {
     assert_eq!(
         field(&verify, "final_state_hash")?,
         movie.final_state_hash().to_string()
+    );
+    Ok(())
+}
+
+#[test]
+fn explicit_v3_policy_writes_an_every_step_movie() -> TestResult {
+    let dir = temp_dir("v3-policy")?;
+    let movie_path = dir.join("v3.cfmovie");
+    let record = block(&ok(&[
+        "tas",
+        "record",
+        "--movie",
+        path_str(&movie_path)?,
+        "--steps",
+        "4",
+        "--input",
+        "3",
+        "--verification-policy",
+        "every-step",
+    ])?)?;
+    assert_eq!(field(&record, "movie_version")?, "3");
+    assert_eq!(field(&record, "input_schema")?, "2");
+    let bytes = std::fs::read(&movie_path)?;
+    assert!(bytes.starts_with(b"CFMOVIE3"));
+    assert_eq!(bytes[12], MOVIE_POLICY_EVERY_STEP);
+    let movie = Movie::from_bytes(&bytes)?;
+    assert_eq!(movie.format_version(), V3_MOVIE_FORMAT_VERSION);
+    assert_eq!(
+        movie.policy(),
+        chronofork_backend_api::VerificationPolicy::EveryStep
+    );
+    ok(&["tas", "verify", "--movie", path_str(&movie_path)?])?;
+
+    let bad = run(&[
+        "tas",
+        "record",
+        "--movie",
+        path_str(&dir.join("bad.cfmovie"))?,
+        "--verification-policy",
+        "every-n",
+    ])?;
+    assert_eq!(bad.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        stderr.contains("`--verification-policy` must be `every-step`"),
+        "unexpected diagnostic: {stderr}"
     );
     Ok(())
 }

@@ -65,6 +65,18 @@ pub const MOVIE_INPUT_SCHEMA_VERSION: u16 = 1;
 /// Version of the canonical v2 movie container (`CFMOVIE2`).
 pub const V2_MOVIE_FORMAT_VERSION: u16 = 2;
 
+/// Version of the canonical v3 movie container (`CFMOVIE3`).
+///
+/// v3 is v2 plus one explicit verification-policy tag. The stored shape changed,
+/// so the format version is bumped; v1 and v2 readers remain and every old file
+/// keeps its exact layout. New recordings write v3.
+pub const V3_MOVIE_FORMAT_VERSION: u16 = 3;
+
+/// The only movie verification policy this build can honour: every recorded step
+/// is verified through `step_verified`. Any other tag is rejected rather than
+/// silently downgraded.
+pub const MOVIE_POLICY_EVERY_STEP: u8 = 1;
+
 /// Version of the v2 recorded input schema: one multi-device frame per step.
 pub const V2_MOVIE_INPUT_SCHEMA_VERSION: u16 = 2;
 
@@ -112,12 +124,16 @@ pub const MAX_NAME_BYTES: usize = crate::storage::MAX_NAME_BYTES;
 
 const MAGIC: [u8; 8] = *b"CFMOVIE1";
 const V2_MAGIC: [u8; 8] = *b"CFMOVIE2";
+const V3_MAGIC: [u8; 8] = *b"CFMOVIE3";
 const CHECKSUM_LEN: usize = 32;
 const STEP_RECORD_LEN: usize = 8 + 4 + 32;
 /// One v2 schema-2 step record: tick, four ports, four axes, keyboard, state hash.
 pub const V2_STEP_RECORD_LEN: usize = 8 + 4 * 4 + 2 * 4 + 8 + 32;
 /// One v2 anchor's framing: the step index and the snapshot length fields.
 pub const ANCHOR_RECORD_OVERHEAD: usize = 8 + 8;
+/// Fixed v3 container overhead: v2 plus the one-byte policy tag.
+pub const V3_FIXED_OVERHEAD: usize = V2_FIXED_OVERHEAD + 1;
+
 /// Fixed v2 container overhead before the optional name, snapshots and records.
 ///
 /// `8 magic + 2 format + 2 schema + 8 movie id + 2 name length + 8 parent id`
@@ -348,6 +364,12 @@ pub struct Movie {
     start_state_hash: StateHash,
     format_version: u16,
     input_schema_version: u16,
+    /// Verification policy used to produce the recorded digests.
+    ///
+    /// v1/v2 files carry no tag and decode as [`chronofork_backend_api::VerificationPolicy::EveryStep`];
+    /// v3 carries it explicitly. A reader that cannot honour the policy rejects
+    /// the file instead of stepping.
+    policy: chronofork_backend_api::VerificationPolicy,
     anchors: Vec<MovieAnchor>,
     steps: Vec<MovieStep>,
 }
@@ -380,6 +402,7 @@ impl Movie {
             start_state_hash: snapshot.state_hash(),
             format_version: MOVIE_FORMAT_VERSION,
             input_schema_version: MOVIE_INPUT_SCHEMA_VERSION,
+            policy: chronofork_backend_api::VerificationPolicy::EveryStep,
             anchors: Vec::new(),
             steps,
         };
@@ -440,6 +463,34 @@ impl Movie {
         Self::from_parts(meta, snapshot_bytes, steps)
     }
 
+    /// Validates the step count against the v3 encoder's cap.
+    ///
+    /// v3 reuses the v2 body and its `MAX_V2_STEPS` bound. Rejecting here means a
+    /// successful `record_*` can never return a movie that `to_bytes` refuses.
+    fn validate_v3_step_count(step_count: usize) -> Result<(), MovieError> {
+        if step_count > MAX_V2_STEPS {
+            return Err(MovieError::TooManySteps {
+                limit: MAX_V2_STEPS,
+                found: step_count as u64,
+            });
+        }
+        Ok(())
+    }
+
+    /// Records a single-mask sequence as a new v3 movie (explicit every-step policy).
+    ///
+    /// The legacy [`Self::record`] keeps writing v1 for compatibility; new callers use
+    /// this entry point so their artifact declares the policy.
+    pub fn record_v3(
+        manager: &mut SessionManager,
+        source: SessionId,
+        meta: MovieMeta,
+        inputs: &[InputFrame],
+    ) -> Result<Self, MovieError> {
+        Self::validate_v3_step_count(inputs.len())?;
+        Self::record(manager, source, meta, inputs).map(Self::into_v3)
+    }
+
     /// Replays the movie in a fresh imported session and verifies every step.
     ///
     /// This is the full range `[start_tick, end_tick]` of the single ranged
@@ -476,6 +527,7 @@ impl Movie {
         match self.format_version {
             MOVIE_FORMAT_VERSION => self.encode_v1(),
             V2_MOVIE_FORMAT_VERSION => v2::encode(self),
+            V3_MOVIE_FORMAT_VERSION => v2::encode_v3(self),
             found => Err(MovieError::UnsupportedFormatVersion {
                 found,
                 supported: MOVIE_FORMAT_VERSION,
@@ -538,6 +590,8 @@ impl Movie {
             Self::decode_v1(&mut reader)
         } else if magic == V2_MAGIC {
             v2::decode(&mut reader, bytes.len())
+        } else if magic == V3_MAGIC {
+            v2::decode_v3(&mut reader, bytes.len())
         } else {
             Err(MovieError::BadMagic)
         }
@@ -653,6 +707,7 @@ impl Movie {
             start_state_hash: snapshot.state_hash(),
             format_version: MOVIE_FORMAT_VERSION,
             input_schema_version: MOVIE_INPUT_SCHEMA_VERSION,
+            policy: chronofork_backend_api::VerificationPolicy::EveryStep,
             anchors: Vec::new(),
             steps,
         })
@@ -664,10 +719,31 @@ impl Movie {
         &self.meta
     }
 
-    /// Returns the movie format version: `1` or `2`.
+    /// Returns the movie format version: `1`, `2` or `3`.
     #[must_use]
     pub const fn format_version(&self) -> u16 {
         self.format_version
+    }
+
+    /// Returns the verification policy used to produce the recorded digests.
+    ///
+    /// v1/v2 files carry no tag and therefore report `EveryStep`; `verify` always
+    /// steps through `step_verified`, which is what makes those stored digests
+    /// meaningful. v3 carries the tag explicitly and an unsupported tag is
+    /// rejected at decode time.
+    #[must_use]
+    pub const fn policy(&self) -> chronofork_backend_api::VerificationPolicy {
+        self.policy
+    }
+
+    /// Marks this value as a new v3 recording with the explicit policy tag.
+    pub(crate) fn into_v3(mut self) -> Self {
+        self.format_version = V3_MOVIE_FORMAT_VERSION;
+        // v3 reuses the v2 body, so its step records are schema 2 even when the
+        // source was the v1 single-mask input surface.
+        self.input_schema_version = V2_MOVIE_INPUT_SCHEMA_VERSION;
+        self.policy = chronofork_backend_api::VerificationPolicy::EveryStep;
+        self
     }
 
     /// Returns the recorded input schema version: `1` or `2`.
@@ -824,6 +900,16 @@ pub enum MovieError {
         found: u16,
         /// Version supported by this build.
         supported: u16,
+    },
+    /// A v3 movie declares a verification policy this build cannot honour.
+    ///
+    /// The reader rejects the movie before importing or stepping it; it never
+    /// falls back to `step` or ignores the tag.
+    UnsupportedPolicy {
+        /// Policy tag found in the file.
+        found: u8,
+        /// Policy tag this build supports.
+        supported: u8,
     },
     /// The movie id is zero.
     InvalidMovieId,
@@ -1059,6 +1145,10 @@ impl fmt::Display for MovieError {
             Self::UnsupportedInputSchema { found, supported } => write!(
                 f,
                 "unsupported movie input schema version {found}, expected {supported}"
+            ),
+            Self::UnsupportedPolicy { found, supported } => write!(
+                f,
+                "unsupported movie verification policy tag {found}, expected {supported}"
             ),
             Self::InvalidMovieId => f.write_str("movie id must be non-zero"),
             Self::InvalidParentMovieId => {
@@ -1553,8 +1643,9 @@ mod v2 {
     use super::{
         ANCHOR_RECORD_OVERHEAD, AnchorIdentity, MAX_ANCHOR_BYTES, MAX_ANCHOR_SNAPSHOT_BYTES,
         MAX_ANCHORS, MAX_EMBEDDED_SNAPSHOT_BYTES, MAX_MOVIE_BYTES, MAX_NAME_BYTES, MAX_V2_STEPS,
-        Movie, MovieAnchor, MovieError, MovieMeta, MovieStep, V2_FIXED_OVERHEAD, V2_MAGIC,
-        V2_MOVIE_FORMAT_VERSION, V2_MOVIE_INPUT_SCHEMA_VERSION, V2_STEP_RECORD_LEN, capture_anchor,
+        MOVIE_POLICY_EVERY_STEP, Movie, MovieAnchor, MovieError, MovieMeta, MovieStep,
+        V2_FIXED_OVERHEAD, V2_MAGIC, V2_MOVIE_FORMAT_VERSION, V2_MOVIE_INPUT_SCHEMA_VERSION,
+        V2_STEP_RECORD_LEN, V3_FIXED_OVERHEAD, V3_MAGIC, V3_MOVIE_FORMAT_VERSION, capture_anchor,
         codec_error, validate_name, validate_steps,
     };
 
@@ -1607,6 +1698,7 @@ mod v2 {
                 start_state_hash: snapshot.state_hash(),
                 format_version: V2_MOVIE_FORMAT_VERSION,
                 input_schema_version: V2_MOVIE_INPUT_SCHEMA_VERSION,
+                policy: chronofork_backend_api::VerificationPolicy::EveryStep,
                 anchors,
                 steps,
             };
@@ -1697,10 +1789,49 @@ mod v2 {
             }
             Self::from_v2_parts(meta, snapshot_bytes, anchors, steps)
         }
+
+        /// Records a schema-2/anchored sequence as a new v3 movie.
+        ///
+        /// The legacy [`Self::record_v2`] keeps writing v2 for compatibility; new
+        /// callers use this entry point so their artifact declares the policy.
+        pub fn record_v3_anchored(
+            manager: &mut SessionManager,
+            source: SessionId,
+            meta: MovieMeta,
+            inputs: &[InputFrame],
+            anchor_interval: usize,
+        ) -> Result<Self, MovieError> {
+            Self::validate_v3_step_count(inputs.len())?;
+            Self::record_v2(manager, source, meta, inputs, anchor_interval).map(Self::into_v3)
+        }
     }
 
     /// Encodes a v2 movie into its canonical, checksummed bytes.
     pub(super) fn encode(movie: &Movie) -> Result<Vec<u8>, MovieError> {
+        encode_with(movie, &V2_MAGIC, V2_MOVIE_FORMAT_VERSION, None)
+    }
+
+    /// Encodes a v3 body: the v2 body plus the explicit policy tag.
+    pub(super) fn encode_v3(movie: &Movie) -> Result<Vec<u8>, MovieError> {
+        encode_with(
+            movie,
+            &V3_MAGIC,
+            V3_MOVIE_FORMAT_VERSION,
+            Some(MOVIE_POLICY_EVERY_STEP),
+        )
+    }
+
+    /// Encodes the v2 body with an optional explicit policy tag.
+    ///
+    /// v2 passes `None` (no tag); v3 passes `Some(MOVIE_POLICY_EVERY_STEP)`. The
+    /// rest of the layout is identical, so there is one body writer for both
+    /// formats.
+    pub(super) fn encode_with(
+        movie: &Movie,
+        magic: &[u8; 8],
+        format_version: u16,
+        policy: Option<u8>,
+    ) -> Result<Vec<u8>, MovieError> {
         let name_len = movie.meta.name.as_ref().map_or(0, String::len);
         let anchor_lengths: Vec<usize> = movie
             .anchors
@@ -1713,10 +1844,13 @@ mod v2 {
             &anchor_lengths,
             movie.steps.len(),
         )?;
-        let mut output = Writer::with_capacity(total);
-        output.write_bytes(&V2_MAGIC);
-        output.write_u16_le(V2_MOVIE_FORMAT_VERSION);
+        let mut output = Writer::with_capacity(total + usize::from(policy.is_some()));
+        output.write_bytes(magic);
+        output.write_u16_le(format_version);
         output.write_u16_le(V2_MOVIE_INPUT_SCHEMA_VERSION);
+        if let Some(policy) = policy {
+            output.write_u8(policy);
+        }
         output.write_u64_le(movie.meta.movie_id);
         // `checked_len` rejected more than `MAX_NAME_BYTES` (256), so the conversion
         // to `u16` is exact.
@@ -1773,6 +1907,58 @@ mod v2 {
                 supported: V2_MOVIE_INPUT_SCHEMA_VERSION,
             });
         }
+        decode_body(
+            reader,
+            V2_MOVIE_FORMAT_VERSION,
+            chronofork_backend_api::VerificationPolicy::EveryStep,
+        )
+    }
+
+    /// Decodes and validates a v3 body positioned just after the magic.
+    pub(super) fn decode_v3(
+        reader: &mut Reader<'_>,
+        total_len: usize,
+    ) -> Result<Movie, MovieError> {
+        if total_len < V3_FIXED_OVERHEAD {
+            return Err(MovieError::TooShort {
+                minimum: V3_FIXED_OVERHEAD,
+                found: total_len,
+            });
+        }
+        let format_version = reader.read_u16_le().map_err(codec_error)?;
+        if format_version != V3_MOVIE_FORMAT_VERSION {
+            return Err(MovieError::UnsupportedFormatVersion {
+                found: format_version,
+                supported: V3_MOVIE_FORMAT_VERSION,
+            });
+        }
+        let input_schema = reader.read_u16_le().map_err(codec_error)?;
+        if input_schema != V2_MOVIE_INPUT_SCHEMA_VERSION {
+            return Err(MovieError::UnsupportedInputSchema {
+                found: input_schema,
+                supported: V2_MOVIE_INPUT_SCHEMA_VERSION,
+            });
+        }
+        let policy = reader.read_u8().map_err(codec_error)?;
+        if policy != MOVIE_POLICY_EVERY_STEP {
+            return Err(MovieError::UnsupportedPolicy {
+                found: policy,
+                supported: MOVIE_POLICY_EVERY_STEP,
+            });
+        }
+        decode_body(
+            reader,
+            V3_MOVIE_FORMAT_VERSION,
+            chronofork_backend_api::VerificationPolicy::EveryStep,
+        )
+    }
+
+    /// Decodes the shared v2/v3 body starting at the movie id.
+    fn decode_body(
+        reader: &mut Reader<'_>,
+        format_version: u16,
+        policy: chronofork_backend_api::VerificationPolicy,
+    ) -> Result<Movie, MovieError> {
         let movie_id = reader.read_u64_le().map_err(codec_error)?;
         if movie_id == 0 {
             return Err(MovieError::InvalidMovieId);
@@ -1969,8 +2155,9 @@ mod v2 {
             snapshot_bytes: snapshot_bytes.to_vec(),
             start_tick,
             start_state_hash: snapshot.state_hash(),
-            format_version: V2_MOVIE_FORMAT_VERSION,
+            format_version,
             input_schema_version: V2_MOVIE_INPUT_SCHEMA_VERSION,
+            policy,
             anchors,
             steps,
         })
@@ -3103,7 +3290,7 @@ mod tests {
     use chronofork_test_backend::SyntheticBackendFactory;
 
     use super::{
-        CHECKSUM_LEN, FIXED_OVERHEAD, MAX_MOVIE_BYTES, MAX_NAME_BYTES, MAX_STEPS,
+        CHECKSUM_LEN, FIXED_OVERHEAD, MAX_MOVIE_BYTES, MAX_NAME_BYTES, MAX_STEPS, MAX_V2_STEPS,
         MOVIE_FORMAT_VERSION, MOVIE_INPUT_SCHEMA_VERSION, Movie, MovieError, MovieMeta, MovieStep,
         STEP_RECORD_LEN, checked_movie_len, validate_slice_len,
     };
@@ -3704,5 +3891,15 @@ mod tests {
         assert_eq!(gapped.recorded_step_index(Tick::from_raw(10)), Some(0));
         assert_eq!(gapped.recorded_step_index(Tick::from_raw(20)), Some(1));
         assert_eq!(gapped.recorded_step_index(Tick::from_raw(15)), None);
+    }
+
+    #[test]
+    fn v3_step_cap_is_validated_before_recording() {
+        assert!(Movie::validate_v3_step_count(MAX_V2_STEPS).is_ok());
+        assert!(matches!(
+            Movie::validate_v3_step_count(MAX_V2_STEPS + 1),
+            Err(MovieError::TooManySteps { limit, found })
+                if limit == MAX_V2_STEPS && found == (MAX_V2_STEPS + 1) as u64
+        ));
     }
 }

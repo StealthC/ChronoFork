@@ -352,6 +352,18 @@ The payload is opaque. Decoding validates magic, version, lengths, UTF-8 strings
 checksum and trailing bytes. Version mismatch is an explicit error, not a
 best-effort parse.
 
+Movie artifacts carry their verification policy. `.cfmovie` v1 and v2 remain readable and
+replay through `step_verified` with their stored expectations; a recording made through the
+new v3 entry points writes v3
+(`CFMOVIE3`), whose only shape change is the explicit policy tag (`1` = every recorded step
+verified). The reader rejects any policy tag it cannot honour with a typed `unsupported
+policy` error before importing the checkpoint or executing a step, so a file is never
+silently stepped with weaker verification. The movie format version is bumped whenever the
+stored shape changes; no v1/v2 bytes are reinterpreted. The legacy v1/v2 recording entry
+points remain for compatibility; `tas record --verification-policy every-step` is the
+explicit CLI v3 path, and omitting it keeps the legacy default. The v3 entry points validate
+the 2,000,000-step cap before executing a step, so a successful recording always encodes.
+
 ## Host time and nondeterminism policy
 
 - Host time may be used for logging, timeouts and UI, never as an implicit hardware
