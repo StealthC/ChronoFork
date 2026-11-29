@@ -14,8 +14,9 @@ use chronofork_backend_api::{BackendId, BackendSnapshot};
 use chronofork_core::{InputFrame, SessionId, SnapshotId, StateHash, Tick, hash_bytes};
 use chronofork_sessions::{
     ComparisonVerdict, MAX_ANCHORS, MAX_V2_STEPS, MOVIE_FORMAT_VERSION, MOVIE_INPUT_SCHEMA_VERSION,
-    Movie, MovieAnchor, MovieError, MovieMeta, MovieStep, SessionError, SessionManager, Snapshot,
-    V2_FIXED_OVERHEAD, V2_MOVIE_FORMAT_VERSION, V2_MOVIE_INPUT_SCHEMA_VERSION, V2_STEP_RECORD_LEN,
+    MOVIE_POLICY_EVERY_STEP, Movie, MovieAnchor, MovieError, MovieMeta, MovieStep, SessionError,
+    SessionManager, Snapshot, V2_FIXED_OVERHEAD, V2_MOVIE_FORMAT_VERSION,
+    V2_MOVIE_INPUT_SCHEMA_VERSION, V2_STEP_RECORD_LEN, V3_FIXED_OVERHEAD, V3_MOVIE_FORMAT_VERSION,
     compare_movies,
 };
 use chronofork_test_backend::SyntheticBackendFactory;
@@ -580,5 +581,157 @@ fn malformed_v2_input_is_typed_and_never_panics() -> TestResult {
             "arbitrary {length}-byte movie must be rejected"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn old_v1_and_v2_movies_replay_with_stored_expectations() -> TestResult {
+    // Build both legacy shapes from real recorded expectations. v1 stores the
+    // single-mask step records; v2 stores schema-2 records plus anchors.
+    let single: Vec<InputFrame> = (0..6).map(InputFrame::new).collect();
+    let mut manager = new_manager();
+    let source = manager.create_session()?;
+    let recorded_v3 = Movie::record_v2(&mut manager, source, meta()?, &single, 2)?;
+
+    let v1 = Movie::from_parts(
+        recorded_v3.meta().clone(),
+        recorded_v3.snapshot_bytes().to_vec(),
+        recorded_v3.steps().to_vec(),
+    )?;
+    assert_eq!(v1.format_version(), MOVIE_FORMAT_VERSION);
+    assert_eq!(v1.input_schema_version(), MOVIE_INPUT_SCHEMA_VERSION);
+    assert_eq!(
+        v1.policy(),
+        chronofork_backend_api::VerificationPolicy::EveryStep
+    );
+    let v1_bytes = v1.to_bytes()?;
+    assert!(v1_bytes.starts_with(b"CFMOVIE1"));
+    assert_eq!(Movie::from_bytes(&v1_bytes)?, v1);
+    v1.verify(&mut new_manager())?;
+
+    let frames: Vec<InputFrame> = (0..6)
+        .map(|index| InputFrame::with_devices([index, 0, 0, 0], [0; 4], 0))
+        .collect();
+    let mut manager = new_manager();
+    let source = manager.create_session()?;
+    let recorded = Movie::record_v2(&mut manager, source, meta()?, &frames, 2)?;
+    let v2 = Movie::from_v2_parts(
+        recorded.meta().clone(),
+        recorded.snapshot_bytes().to_vec(),
+        recorded.anchors().to_vec(),
+        recorded.steps().to_vec(),
+    )?;
+    assert_eq!(v2.format_version(), V2_MOVIE_FORMAT_VERSION);
+    assert_eq!(v2.input_schema_version(), V2_MOVIE_INPUT_SCHEMA_VERSION);
+    assert_eq!(
+        v2.policy(),
+        chronofork_backend_api::VerificationPolicy::EveryStep
+    );
+    let v2_bytes = v2.to_bytes()?;
+    assert!(v2_bytes.starts_with(b"CFMOVIE2"));
+    assert_eq!(Movie::from_bytes(&v2_bytes)?, v2);
+    v2.verify(&mut new_manager())?;
+    Ok(())
+}
+
+#[test]
+fn new_recordings_declare_the_v3_policy() -> TestResult {
+    let mut manager = new_manager();
+    let source = manager.create_session()?;
+    let inputs: Vec<InputFrame> = (0..4).map(InputFrame::new).collect();
+    let movie = Movie::record_v3(&mut manager, source, meta()?, &inputs)?;
+    assert_eq!(movie.format_version(), V3_MOVIE_FORMAT_VERSION);
+    assert_eq!(movie.input_schema_version(), V2_MOVIE_INPUT_SCHEMA_VERSION);
+    assert_eq!(
+        movie.policy(),
+        chronofork_backend_api::VerificationPolicy::EveryStep
+    );
+    let bytes = movie.to_bytes()?;
+    assert!(bytes.starts_with(b"CFMOVIE3"));
+    assert_eq!(
+        bytes.len(),
+        V3_FIXED_OVERHEAD
+            + NAME.len()
+            + movie.snapshot_bytes().len()
+            + inputs.len() * V2_STEP_RECORD_LEN
+    );
+    assert_eq!(
+        bytes[12], MOVIE_POLICY_EVERY_STEP,
+        "the policy tag follows format and schema"
+    );
+    assert_eq!(Movie::from_bytes(&bytes)?, movie);
+    movie.verify(&mut new_manager())?;
+    Ok(())
+}
+
+#[test]
+fn unsupported_movie_policy_is_rejected_without_fallback() -> TestResult {
+    let mut manager = new_manager();
+    let source = manager.create_session()?;
+    let inputs: Vec<InputFrame> = (0..3).map(InputFrame::new).collect();
+    let movie = Movie::record_v3(&mut manager, source, meta()?, &inputs)?;
+    let bytes = movie.to_bytes()?;
+    let mut unsupported = bytes.clone();
+    unsupported[12] = 2;
+    resign(&mut unsupported);
+    assert!(matches!(
+        Movie::from_bytes(&unsupported),
+        Err(MovieError::UnsupportedPolicy {
+            found: 2,
+            supported: 1
+        })
+    ));
+
+    let mut wrong_version = bytes.clone();
+    wrong_version[8..10].copy_from_slice(&2_u16.to_le_bytes());
+    resign(&mut wrong_version);
+    assert!(matches!(
+        Movie::from_bytes(&wrong_version),
+        Err(MovieError::UnsupportedFormatVersion {
+            found: 2,
+            supported: 3
+        })
+    ));
+    Ok(())
+}
+
+#[test]
+fn record_v3_anchored_round_trips_and_verifies() -> TestResult {
+    let mut manager = new_manager();
+    let source = manager.create_session()?;
+    let frames: Vec<InputFrame> = (0..6)
+        .map(|index| InputFrame::with_devices([index, 0, 0, 0], [0; 4], 0))
+        .collect();
+    let movie = Movie::record_v3_anchored(&mut manager, source, meta()?, &frames, 2)?;
+    assert_eq!(movie.format_version(), V3_MOVIE_FORMAT_VERSION);
+    assert_eq!(movie.input_schema_version(), V2_MOVIE_INPUT_SCHEMA_VERSION);
+    assert_eq!(
+        movie.policy(),
+        chronofork_backend_api::VerificationPolicy::EveryStep
+    );
+    assert_eq!(movie.anchors().len(), 3);
+    let bytes = movie.to_bytes()?;
+    assert!(bytes.starts_with(b"CFMOVIE3"));
+    assert_eq!(bytes[12], MOVIE_POLICY_EVERY_STEP);
+    assert_eq!(Movie::from_bytes(&bytes)?, movie);
+    movie.verify(&mut new_manager())?;
+    Ok(())
+}
+
+#[test]
+fn v3_recording_rejects_the_step_cap_before_any_step() -> TestResult {
+    let mut manager = new_manager();
+    let source = manager.create_session()?;
+    let over = vec![InputFrame::NEUTRAL; MAX_V2_STEPS + 1];
+    assert!(matches!(
+        Movie::record_v3(&mut manager, source, meta()?, &over),
+        Err(MovieError::TooManySteps { limit, found })
+            if limit == MAX_V2_STEPS && found == (MAX_V2_STEPS + 1) as u64
+    ));
+    assert!(matches!(
+        Movie::record_v3_anchored(&mut manager, source, meta()?, &over, 2),
+        Err(MovieError::TooManySteps { limit, found })
+            if limit == MAX_V2_STEPS && found == (MAX_V2_STEPS + 1) as u64
+    ));
     Ok(())
 }

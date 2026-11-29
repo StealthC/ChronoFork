@@ -68,7 +68,19 @@
   above, including `state_hash`); it has **no public API stability policy yet**. The earlier
   version-negotiation text is kept as historical decision context, not as a current
   compatibility promise.
-  **W2.5–W2.8** are not implemented. Evidence:
+  **W2.8** landed the movie-policy rule: recordings made through the new v3 entry
+  points write movie format **v3**
+  (`CFMOVIE3`), which is the v2 body plus one explicit verification-policy tag
+  (`1` = every recorded step verified). The stored shape changed, so the format version
+  was bumped; the v1 (`CFMOVIE1`) and v2 (`CFMOVIE2`) reader paths are unchanged and old
+  movies replay through `step_verified` with their stored per-step digests. A v3 movie
+  whose policy tag this build cannot honour is rejected with a typed `UnsupportedPolicy`
+  before any import or step; there is no silent fallback to `step`. The legacy v1/v2
+  recording entry points remain for compatibility; the CLI exposes the choice explicitly as
+  `tas record --verification-policy every-step` (absent keeps the legacy v1/v2 writer). The v3
+  recording entry points validate the 2,000,000-step cap before executing any step, so a
+  successful recording cannot return a movie the encoder rejects. **W2.5–W2.7** are not
+  implemented in this tree. Evidence:
   `crates/chronofork-backend-api/src/traits.rs` (the `StepOutcome` compile-fail doctest
   pins the absence of the digest field),
   `crates/chronofork-backend-api/tests/w2_verified.rs` (`verified_step_hashes_exactly_once_per_step`),
@@ -86,7 +98,11 @@
   `cancellation_is_observable_without_a_lock`); status/inspection:
   `crates/chronofork-megadrive/tests/w2_status.rs` (`status_has_no_hash_or_copy`,
   `status_registers_are_bounded_and_separated`) and
-  `crates/chronofork-service/tests/w2_status.rs` (`list_does_not_inspect`).
+  `crates/chronofork-service/tests/w2_status.rs` (`list_does_not_inspect`); movie
+  policy: `crates/chronofork-sessions/tests/movie_v2.rs`
+  (`old_v1_and_v2_movies_replay_with_stored_expectations`,
+  `new_recordings_declare_the_v3_policy`,
+  `unsupported_movie_policy_is_rejected_without_fallback`).
 - **Date:** 2026-11-20.
 - **Milestone:** M8 (functional Mega Drive emulator) and the product-consolidation phase.
 - **Related:** [ADR-0014](0014-v1-scope-single-user-loopback.md) (v1 scope),
