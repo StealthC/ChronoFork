@@ -73,11 +73,17 @@
   **record clones** share the payload allocation instead of copying it. A fork still restores
   the payload and produces a fresh child initial snapshot, and `adopt_snapshot` still
   serializes the record to measure its length (session.rs); the sharing claim covers record
-  clones only. The Mega Drive serializer writes the canonical body into a reused per-machine
-  scratch buffer with the `STATE_MAGIC` prefix hashed in place (no second framing allocation,
-  no lock on the ordinary path). The serialized payload/checkpoint bytes are unchanged. The
-  net effect of the sharing and of replacing the codegen-motivated direct hash path is a
-  **W2.7** measurement, per the design. `Arc<BackendSnapshot>` for
+  clones only. **W2.5c** makes the Mega Drive scratch lazy: the serializer writes the
+  canonical body into a per-machine scratch buffer allocated on the first hash or snapshot,
+  so machine creation pays no buffer allocation; the `STATE_MAGIC` prefix is hashed in place
+  (no second framing allocation, no lock on the ordinary path). The serialized
+  payload/checkpoint bytes are unchanged. The W2.7 evidence records that the direct, verified
+  and snapshot gains are retained while session-create/status/inspect still show a small
+  residual; that probe removes the scratch together with the W2.5b serializer refactor, so it
+  cannot isolate a single cause — Arc/layout or codegen/measurement effects remain
+  confounded — and this ADR does not attribute one. The net effect of the sharing and of
+  replacing the codegen-motivated direct hash path remains a **W2.7** measurement, per the
+  design. `Arc<BackendSnapshot>` for
   `Session::initial_state` is **deferred**: with a shared payload the remaining clone is one
   `Arc` bump, so a type change is not justified by the measurement. `reap()` is **not
   implemented**: the t32 baseline found no W2.5 performance win and the registry already

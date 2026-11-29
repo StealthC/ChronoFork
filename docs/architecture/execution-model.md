@@ -358,7 +358,10 @@ The serialized payload and outer checkpoint format are unchanged. On the produci
 Mega Drive serializer writes the canonical body into a reused per-machine scratch buffer
 (behind `RefCell`, `Send` but not shared across threads) and hashes the `STATE_MAGIC`-prefixed
 bytes in place, so verified hashing and snapshot capture do not allocate a second framing
-buffer. The ordinary digest-free `step` builds no body and is unaffected. `Session::initial_state`
+buffer. The scratch is allocated on first use, not at machine creation (W2.5c), so creating
+a machine pays no buffer allocation; the small session-create/status/inspect residual is
+recorded with the W2.7 evidence and is not attributed to a single cause here. The ordinary
+digest-free `step` builds no body and is unaffected. `Session::initial_state`
 remains an owned `BackendSnapshot` (deferred: with the shared payload its clone is one `Arc`
 bump), and `reap()` remains unimplemented (deferred to W3.3; no measured W2.5 win). A fork
 still restores the payload and produces a fresh child initial snapshot, and `adopt_snapshot`

@@ -23,7 +23,10 @@
   makes its clone an `Arc` bump) and `reap()` is deferred to W3.3 (t32 found no W2.5
   performance win). The sharing claim covers snapshot/checkpoint record clones only: a fork
   still restores the payload, produces a fresh child initial snapshot and serializes the
-  record in `adopt_snapshot` to measure length. W2-6, W2-7 and W2-8 remain pending.
+  record in `adopt_snapshot` to measure length. **W2.5c** makes the scratch lazy: machine
+  creation no longer pays the buffer allocation, the W2.5b hash/snapshot gains remain, and
+  the residual session-create/status/inspect costs are recorded with the W2.7 evidence
+  (confounded, not attributed to one cause). W2-6, W2-7 and W2-8 remain pending.
 - **Date:** 2026-11-20.
 - **Baseline of the census:** `origin/main` `b8d63a17349e672ba6945eaba3379cec38cf9d1b`
   (`b8d63a1`). The §1.2/§1.3 counts were measured on a clean extraction of that commit

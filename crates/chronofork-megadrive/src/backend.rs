@@ -122,7 +122,7 @@
 //! instruction-quantum knob and the master-cycle timeline is never changed
 //! implicitly.
 
-use std::cell::RefCell;
+use std::cell::{RefCell, RefMut};
 use std::collections::BTreeMap;
 
 use crate::vdp::{CRAM_WORDS, HIGHLIGHT_FLAG, SHADOW_FLAG};
@@ -249,6 +249,10 @@ const FIXED_STATE_BODY_LEN: usize = 32
 /// NTSC and PAL, imported SRAM and a restored state.
 pub const SNAPSHOT_PAYLOAD_BOUND: usize =
     PAYLOAD_MAGIC.len() + 2 + FIXED_STATE_BODY_LEN + SCHEDULER_MAX_SNAPSHOT_LEN;
+
+/// Capacity of the reusable state-hash scratch, allocated on first use.
+const STATE_SCRATCH_CAPACITY: usize =
+    STATE_MAGIC.len() + FIXED_STATE_BODY_LEN + SCHEDULER_MAX_SNAPSHOT_LEN;
 
 /// Cartridge capability tag folded into the configuration hash.
 ///
@@ -406,9 +410,7 @@ impl MegadriveFactory {
             mixer: AudioMixer::for_video_standard(self.video),
             pending_audio: None,
             pending_frame: None,
-            scratch: RefCell::new(Vec::with_capacity(
-                STATE_MAGIC.len() + FIXED_STATE_BODY_LEN + SCHEDULER_MAX_SNAPSHOT_LEN,
-            )),
+            scratch: RefCell::new(Vec::new()),
         })
     }
 }
@@ -595,11 +597,20 @@ impl MegadriveBackend {
         self.cpu.take_trace()
     }
 
-    /// Serializes the canonical mutable-state body for the current machine
-    /// state.
+    /// Borrows the reusable canonical-state scratch, allocating it on first use.
     ///
-    /// [`Self::snapshot`] calls this once and derives both the payload and the
-    /// state hash from the returned bytes.
+    /// The buffer is per machine and empty at creation; it is grown to the
+    /// bounded capacity here, when the canonical hash or snapshot writer first
+    /// needs it. The caller clears it and writes the `STATE_MAGIC`-prefixed
+    /// field layout.
+    fn scratch_buffer(&self) -> RefMut<'_, Vec<u8>> {
+        let mut scratch = self.scratch.borrow_mut();
+        if scratch.capacity() < STATE_SCRATCH_CAPACITY {
+            scratch.reserve(STATE_SCRATCH_CAPACITY);
+        }
+        scratch
+    }
+
     /// Visits the borrowed canonical view once, so every serializer uses one
     /// construction of the field value sources.
     fn visit_state_view<T>(&self, visit: impl FnOnce(&StateView<'_>) -> T) -> T {
@@ -649,7 +660,7 @@ impl MegadriveBackend {
     /// field layout still has exactly one writer, [`write_state_fields`].
     fn state_hash(&self) -> StateHash {
         self.visit_state_view(|view| {
-            let mut scratch = self.scratch.borrow_mut();
+            let mut scratch = self.scratch_buffer();
             scratch.clear();
             scratch.extend_from_slice(STATE_MAGIC);
             write_state_fields(view, &mut scratch);
@@ -1054,7 +1065,7 @@ impl Backend for MegadriveBackend {
         // from the `STATE_MAGIC`-prefixed bytes and the payload copies the body out
         // (a snapshot must outlive the scratch). No second full-state serializer.
         Ok(self.visit_state_view(|view| {
-            let mut scratch = self.scratch.borrow_mut();
+            let mut scratch = self.scratch_buffer();
             scratch.clear();
             scratch.extend_from_slice(STATE_MAGIC);
             write_state_fields(view, &mut scratch);
