@@ -23,8 +23,9 @@
   (#41, `1390841`, [ADR-0018](../adr/0018-ym2612-global-selector-and-payload-v9.md)).
   **There is no open W1.6/W1.7 work.**
 - **W2 — execution/verification contract: W2.1–W2.4 + the single-wire contract INTEGRATED;
-  W2.5b/W2.5c and the W2.7 G1–G6 report INTEGRATED at `2c9e9c7` (PR #44); W2.8 movie policy in
-  this PR (t36 PASS + t42 fixes); W2.6 (optional) is not started; W2 is not complete.**
+  W2.5b/W2.5c and the W2.7 G1–G6 report INTEGRATED at `2c9e9c7` (PR #44); W2.8 movie policy
+  INTEGRATED at `1941dae` (PR #45; t36 PASS + t42/t47/t49 fixes); W2.6 (optional) is not
+  started; W2 is not complete.**
   PR #42 merged W2.1/W2.2 at `cbba190` (post-merge CI `46079267918` success). The W2.3a–c/
   W2.4a–b checkpoint and the single-wire simplification (`e94654e`) were merged through
   **PR #43** at `70ac7fe5b4dfa358653caeabf07671a40e4956fb` (owner merge 2026-11-28; post-merge
@@ -41,7 +42,9 @@
   v1 3369/`b6b23b82…` and v2 2412/`04964202…` bytes/replay preserved; unsupported
   policy/format rejected without fallback; 2,000,000-step record cap; CLI
   `tas record --verification-policy every-step`, default legacy v1/v2) is independently
-  reviewed (t36 PASS) with t42 fixes and is delivered in this PR; durable summary
+  reviewed (t36 PASS) with t42/t47/t49 fixes and integrated at
+  **`1941dae83b4e4495ac9360066434c2e454bef508`** (PR #45; post-merge CI **`47898502815`**
+  success); durable summary
   [docs/reviews/2026-11-28-w2-8/REPORT.md](../reviews/2026-11-28-w2-8/REPORT.md).
   **W2.6 (optional render) is not started; W2 is not complete.** There is no public API
   stability policy; MCP stays `2025-03-26` with `_meta` accepted for non-version metadata;
@@ -85,7 +88,8 @@
 
 - W2.1–W2.4 and the **single ChronoFork API contract** are integrated at `70ac7fe` (PR #43);
   W2.5b/W2.5c + the W2.7 report are integrated at `2c9e9c7` (PR #44); **W2.8 movie policy is
-  in this PR** (t36 PASS + t42 fixes); **W2.6 (optional) is not started; W2 is not complete.**
+  integrated at `1941dae`** (PR #45; t36 PASS + t42/t47/t49 fixes); **W2.6 (optional) is not
+  started; W2 is not complete.**
   There is no public API stability policy (the former v1/v2 selector is historical ADR
   context only). `AppService::run`'s one-step batching remains an explicit pending item with
   the W2.7 evidence (52× vs the bulk primitive; options A–D); no G-PERF/FPS claim.
@@ -98,7 +102,8 @@
 
 - **None.** W2.1–W2.4 and the single-wire contract are integrated at `70ac7fe` (PR #43) with
   the post-merge CI run `46200534660` green; W2.5b/W2.5c and the W2.7 report are integrated
-  at `2c9e9c7` (PR #44). W2.8 movie policy is in this PR; W2.6 is optional and not started.
+  at `2c9e9c7` (PR #44); W2.8 movie policy is integrated at `1941dae` (PR #45, post-merge CI
+  `47898502815` success); W2.6 is optional and not started.
 - **Tracked, not blocking:** W3.4/W3.4a/W3.5 and W5 remain pending as recorded below;
   W3.1's p95 measurement waits on a calibrated runner. `AppService::run` one-step batching
   awaits a cost/alternatives evaluation (it is not end-to-end performance).
@@ -115,8 +120,8 @@
   (integrated at `2c9e9c7`),
   [docs/reviews/2026-11-28-w2-7-gperf/REPORT.md](../reviews/2026-11-28-w2-7-gperf/REPORT.md)
   (W2.7, integrated at `2c9e9c7`, no G-PERF pass), and
-  [docs/reviews/2026-11-28-w2-8/REPORT.md](../reviews/2026-11-28-w2-8/REPORT.md) (W2.8, this
-  PR); the full checkpoint reports and raw logs stay in the ignored
+  [docs/reviews/2026-11-28-w2-8/REPORT.md](../reviews/2026-11-28-w2-8/REPORT.md) (W2.8,
+  integrated at `1941dae`); the full checkpoint reports and raw logs stay in the ignored
   `.research/consolidation-w2-2026-11-27/` evidence tree.
 - Quality gates and their historical records:
   [quality-gates.md](../quality/quality-gates.md); behaviour-preservation evidence:
@@ -136,9 +141,11 @@
 
 ## Recommended Next Step
 
-Evaluate/land **this W2.8 PR** (movie v3 policy; t36 PASS + t42 fixes) now that W2.5b/W2.5c +
-W2.7 are integrated at `2c9e9c7`; the one-step `AppService::run` remains pending with the
-W2.7 options A–D and **W2.6** (optional render) is not started. **W2 is not complete** and no
+W2.5b/W2.5c/W2.7 are integrated at `2c9e9c7` and **W2.8 is integrated at `1941dae`** (PR #45,
+post-merge CI `47898502815`); evaluate the **service batching B/C proposal**
+(`docs/superpowers/specs/2026-12-07-service-batch-and-failed-prefix-proposal.md`) — it is
+analysis only and does not authorize implementation. The one-step `AppService::run` remains
+pending with the W2.7 options A–D and **W2.6** (optional render) is not started. **W2 is not complete** and no
 merge/stability/G-PERF/FPS claim may be made. There is no public API stability policy. Do not
 start 8.5. In parallel, close the W3.1 p95 evidence gap and continue with W3.4 →
 W3.4a/W3.5. Keep 8.7/8.8/M9 deferred and M8 open, per O-2.
