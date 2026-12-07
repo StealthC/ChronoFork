@@ -1,10 +1,11 @@
 //! Canonical `.cfmovie` container, recorder and verifier.
 //!
 //! One reader ([`Movie::from_bytes`]) and one writer ([`Movie::to_bytes`]) handle
-//! the accepted v1 format of
-//! [ADR-0004](../../../../docs/adr/0004-tas-movie-format.md) and the v2 format of
+//! the accepted v1, v2 and v3 containers as version branches of one codec: the
+//! v1 format of
+//! [ADR-0004](../../../../docs/adr/0004-tas-movie-format.md), the v2 format of
 //! [ADR-0006](../../../../docs/adr/0006-movie-format-v2-anchors-and-multi-device-input.md)
-//! as a version branch of one codec, built on [`chronofork_core::codec`]. The
+//! and the v3 policy envelope, built on [`chronofork_core::codec`]. The
 //! embedded checkpoint and every anchor snapshot are encoded only by
 //! [`Snapshot::to_bytes`] and decoded only by [`Snapshot::from_bytes`]; backend and
 //! configuration compatibility are decided only by the existing import path
@@ -21,6 +22,13 @@
 //! typed rejection categories are those of ADR-0006. The v2 branch lives in the
 //! internal `v2` module of this file; it is a version branch of this module, not a second
 //! reader, writer, checksum rule, snapshot parser or compatibility predicate.
+//!
+//! v3 (`CFMOVIE3`) is the unchanged v2 body plus one explicit verification-policy
+//! byte (`1` = every recorded step verified). It was added because the stored shape
+//! changed; [`Movie::record_v3`] and [`Movie::record_v3_anchored`] write it, and the
+//! reader accepts v1/v2/v3 while rejecting any policy tag it cannot honour. The
+//! legacy [`Movie::record`]/[`Movie::record_v2`] writers and the CLI default remain
+//! v1/v2 for compatibility; they do not silently upgrade to v3.
 //!
 //! [`Movie::from_parts`] and [`Movie::record`] remain the v1 construction and
 //! recording entry points; [`Movie::from_v2_parts`] and [`Movie::record_v2`] are
@@ -69,7 +77,8 @@ pub const V2_MOVIE_FORMAT_VERSION: u16 = 2;
 ///
 /// v3 is v2 plus one explicit verification-policy tag. The stored shape changed,
 /// so the format version is bumped; v1 and v2 readers remain and every old file
-/// keeps its exact layout. New recordings write v3.
+/// keeps its exact layout. Recordings made through the v3 entry points write v3;
+/// the legacy `record`/`record_v2` writers and the CLI default remain v1/v2.
 pub const V3_MOVIE_FORMAT_VERSION: u16 = 3;
 
 /// The only movie verification policy this build can honour: every recorded step
@@ -465,8 +474,8 @@ impl Movie {
 
     /// Validates the step count against the v3 encoder's cap.
     ///
-    /// v3 reuses the v2 body and its `MAX_V2_STEPS` bound. Rejecting here means a
-    /// successful `record_*` can never return a movie that `to_bytes` refuses.
+    /// v3 reuses the v2 body and its `MAX_V2_STEPS` bound. This pre-flight check
+    /// rejects an oversized input sequence before any step executes.
     fn validate_v3_step_count(step_count: usize) -> Result<(), MovieError> {
         if step_count > MAX_V2_STEPS {
             return Err(MovieError::TooManySteps {
@@ -474,6 +483,27 @@ impl Movie {
                 found: step_count as u64,
             });
         }
+        Ok(())
+    }
+
+    /// Validates the v3 encoder's step, checkpoint, anchor and total-size bounds.
+    ///
+    /// `record_v3`/`record_v3_anchored` call this on the constructed value; the
+    /// encoder may still reject a schedule-specific input sequence later, but a
+    /// recording never returns a value whose static shape already exceeds a bound.
+    fn validate_v3_encoding(movie: &Movie) -> Result<(), MovieError> {
+        let name_len = movie.meta.name.as_ref().map_or(0, String::len);
+        let anchor_lengths: Vec<usize> = movie
+            .anchors
+            .iter()
+            .map(|anchor| anchor.snapshot_bytes.len())
+            .collect();
+        v2::checked_len(
+            name_len,
+            movie.snapshot_bytes.len(),
+            &anchor_lengths,
+            movie.steps.len(),
+        )?;
         Ok(())
     }
 
@@ -488,7 +518,9 @@ impl Movie {
         inputs: &[InputFrame],
     ) -> Result<Self, MovieError> {
         Self::validate_v3_step_count(inputs.len())?;
-        Self::record(manager, source, meta, inputs).map(Self::into_v3)
+        let movie = Self::record(manager, source, meta, inputs)?.into_v3();
+        Self::validate_v3_encoding(&movie)?;
+        Ok(movie)
     }
 
     /// Replays the movie in a fresh imported session and verifies every step.
@@ -1160,7 +1192,10 @@ impl fmt::Display for MovieError {
                 "movie start tick {declared} does not match the embedded checkpoint tick {snapshot}"
             ),
             Self::TooManySteps { limit, found } => {
-                write!(f, "movie declares {found} steps, limit is {limit}")
+                write!(
+                    f,
+                    "movie declares {found} steps, limit is {limit} (movie step cap)"
+                )
             }
             Self::TooManyAnchors { limit, found } => {
                 write!(f, "movie declares {found} anchors, limit is {limit}")
@@ -1802,7 +1837,9 @@ mod v2 {
             anchor_interval: usize,
         ) -> Result<Self, MovieError> {
             Self::validate_v3_step_count(inputs.len())?;
-            Self::record_v2(manager, source, meta, inputs, anchor_interval).map(Self::into_v3)
+            let movie = Self::record_v2(manager, source, meta, inputs, anchor_interval)?.into_v3();
+            Self::validate_v3_encoding(&movie)?;
+            Ok(movie)
         }
     }
 
@@ -3290,9 +3327,9 @@ mod tests {
     use chronofork_test_backend::SyntheticBackendFactory;
 
     use super::{
-        CHECKSUM_LEN, FIXED_OVERHEAD, MAX_MOVIE_BYTES, MAX_NAME_BYTES, MAX_STEPS, MAX_V2_STEPS,
-        MOVIE_FORMAT_VERSION, MOVIE_INPUT_SCHEMA_VERSION, Movie, MovieError, MovieMeta, MovieStep,
-        STEP_RECORD_LEN, checked_movie_len, validate_slice_len,
+        CHECKSUM_LEN, FIXED_OVERHEAD, MAX_EMBEDDED_SNAPSHOT_BYTES, MAX_MOVIE_BYTES, MAX_NAME_BYTES,
+        MAX_STEPS, MAX_V2_STEPS, MOVIE_FORMAT_VERSION, MOVIE_INPUT_SCHEMA_VERSION, Movie,
+        MovieError, MovieMeta, MovieStep, STEP_RECORD_LEN, checked_movie_len, validate_slice_len,
     };
     use crate::SessionError;
     use crate::snapshot::Snapshot;
@@ -3332,6 +3369,10 @@ mod tests {
 
     fn movie() -> Movie {
         Movie::from_parts(meta(), checkpoint_bytes(), steps()).expect("sample movie")
+    }
+
+    fn v3_movie() -> Movie {
+        movie().into_v3()
     }
 
     /// Recomputes the trailing checksum after a deliberate structural mutation.
@@ -3891,6 +3932,18 @@ mod tests {
         assert_eq!(gapped.recorded_step_index(Tick::from_raw(10)), Some(0));
         assert_eq!(gapped.recorded_step_index(Tick::from_raw(20)), Some(1));
         assert_eq!(gapped.recorded_step_index(Tick::from_raw(15)), None);
+    }
+
+    #[test]
+    fn v3_encoding_bounds_are_validated_on_a_constructed_movie() {
+        let mut movie = v3_movie();
+        assert!(Movie::validate_v3_encoding(&movie).is_ok());
+        movie.snapshot_bytes = vec![0; MAX_EMBEDDED_SNAPSHOT_BYTES + 1];
+        assert!(matches!(
+            Movie::validate_v3_encoding(&movie),
+            Err(MovieError::EmbeddedSnapshotTooLarge { limit, .. })
+                if limit == MAX_EMBEDDED_SNAPSHOT_BYTES
+        ));
     }
 
     #[test]
