@@ -8,6 +8,9 @@
   `Session::run_until`/`Backend::run_batch`.
 - **Scope of this document:** analysis and a phased recommendation only. No product code,
   no W2.6/W2.5b work, no API compatibility layer, no claim that W2 or G-PERF is complete.
+- **Update (t53):** the C1 failure contract was revised after probing step/batch error
+  atomicity; see `.research/consolidation-w2-2026-11-27/w2-c1/REPORT.md` (counterexample,
+  Mega Drive error classification, alternatives, tests).
 
 ## 1. Current behavior and cost
 
@@ -78,21 +81,36 @@ boundary"). It does not change the wire JSON, serialized bytes, determinism or T
 
 ### C — larger batches with applied progress on error
 
-Use a chunk `k` (e.g. 1 000) of `run_until(k)` and publish the exact prefix on failure by
-giving the error path the progress it already knows internally:
+Use a chunk `k` (e.g. 1 000) of `run_until(k)` and publish the prefix on failure by giving
+the error path the progress it already knows internally. **The C1 investigation (t53) found
+that `Err` does not mean "no state change":** the synthetic `fetch_u8` advances `pc` before
+returning `InvalidConfiguration`, and several Mega Drive paths mutate before a later error.
+C1 therefore carries an **exactness/state-integrity marker**, not just `performed`:
 
-- **C1 (recommended shape):** change the primitive result to
-  `Result<BatchOutcome, BatchFailure>`, where
-  `BatchFailure { error: BackendError, performed: u64, cycles: u64, tick: Tick, halted: bool }`.
-  `performed` is the number of **successfully completed** steps before the failing step; the
-  failing step is not counted and does not mutate the published prefix. `SessionError`/the
-  service propagate the progress; the service updates revision/progress and returns the typed
-  error exactly as today.
+- **C1a (recommended shape):** change the primitive result to
+  `Result<BatchOutcome, BatchFailure>`, with
+  `BatchFailure { error: BackendError, progress: BatchProgress, integrity: FailureIntegrity }`
+  and `BatchProgress { performed, cycles, tick, halted }`. `performed` is the number of
+  **successfully completed** steps; the failing step is not in the prefix.
+  `FailureIntegrity` is:
+  - `Recoverable` — the failing step made **no canonical change** (validated/fetched before
+    any mutation, or the error is before the step); `performed` is exact and retry is safe;
+  - `Indeterminate` — the failing step may have mutated state; `performed` is the completed
+    prefix but the tail is not known clean. The service must publish the prefix, mark the
+    session indeterminate (or restore a pre-batch checkpoint) and return a typed
+    `indeterminate` error; it must not silently continue;
+  - `AfterCompleted` — the canonical step completed and the error is in derived/media work;
+    treat the step as performed plus a typed media/digest error.
+  A backend that cannot prove atomicity reports `Indeterminate`, never `Recoverable`.
+- **C1b (optional hardening):** make `step`/`step_verified` themselves return a
+  `StepFailure` with the same marker, and/or add exceptional `During` snapshot/restore
+  (≈206 KB, ~118/137 µs, only on failure) to turn `Indeterminate` into `Recoverable`. This is
+  a separate hardening decision; do not assume `Err=rollback`.
 - **C2:** a progress callback passed into the batch (`FnMut(BatchProgress)`). Rejected for
   now: callback lifetime/threading complexity, no need for intermediate reporting, and the
   error already has the final prefix.
-- **C3:** larger batches without error progress. Rejected: loses exact prefix (option D in
-  W2.7) and cannot be made compatible with the service contract.
+- **C3:** larger batches without error progress/integrity. Rejected: loses exact prefix
+  (option D in W2.7) and cannot be made compatible with the service contract.
 
 **Effect:** the loop amortizes batch framing/status over `k` steps → near the bulk
 0.162 µs/step (up to ~50×); the fixed request dispatch remains unchanged. **Cost:** a real
@@ -117,10 +135,12 @@ breaking Rust change is allowed, but it should be an owner decision, not an inci
 
 ## 5. Phased recommendation
 
-1. **Decide the error-progress contract first (C1).** It is the change that actually removes
+1. **Decide the C1a failure contract first** (`BatchFailure` + `BatchProgress` +
+   `FailureIntegrity` before any C implementation). It is the change that actually removes
    the 52× service overhead; B alone only removes the `status()` part. If the owner approves
-   `BatchFailure`/`BatchProgress`, implement C after a focused design review and keep one
-   batch primitive.
+   the three-way semantics, implement C after a focused design review and keep one batch
+   primitive. Do not implement C as "carry performed only"; the t53 counterexample shows that
+   is unsound.
 2. **If near-term service latency matters before C, do B1 as a contained bridge**, measured
    against the W2.7 harness; do not build B2's duplicate loop merely to avoid the API change.
 3. **Do not do C3/D.** Never trade the exact failed prefix for throughput.
@@ -131,10 +151,14 @@ breaking Rust change is allowed, but it should be an owner decision, not an inci
 
 - Bench with the W2.7 harness: paired A/B, fixed workload, p50/p95, allocations/faults; report
   service one-step/chunk, bulk `run_until`, fixed dispatch; no absolute FPS promise.
-- Unit: failing step at k (0 < k < chunk) yields exactly k applied; zero-step failure yields
-  no revision bump; cancel/deadline/halt still return the same prefix and precedence.
-- Service: response `performed` equals applied prefix; revision advances once; retry with a
-  known request key does not double-apply; error envelope unchanged.
+- Unit: failing step at k (0 < k < chunk) yields exactly k applied when `Recoverable`;
+  `Indeterminate` reports k plus the marker and no false "clean state" claim; zero-step
+  failure yields no revision bump; cancel/deadline/halt still return the same prefix and
+  precedence. Construct the synthetic `fetch_u8` counterexample and Mega Drive mid-frame/
+  after-step cases.
+- Service: response `performed` equals the published prefix; `Recoverable` retry is safe;
+  `Indeterminate` marks the session/revision and requires restore before retry; known request
+  key does not double-apply; error envelope unchanged except the explicit integrity marker.
 - Regression: determinism/twin machines, TAS/replay/player, snapshot/payload bytes and all
   existing service tests; `scripts/check.sh`.
 - API docs: ADR-0015/0016 amendments for the chosen contract; no wire version bump.
