@@ -1,13 +1,14 @@
 # Checkpoint W2.8 — movie verification-policy metadata
 
 - **Versão:** 1.0 — 2026-11-28 (America/Fortaleza).
-- **Estado:** **implementado, revisado (t36 PASS) e publicado para integração no PR W2.8;
-  não mergeado.** Branch `agent/w2-8-2026-11-28`, base `70ac7fe` (merge do PR #43); o bloco
-  W2.8 está não commitado no momento da revisão.
+- **Estado:** **implementado, revisado (t36 PASS) e publicado no PR #45 para avaliação;
+  não mergeado.** Branch `agent/w2-8-2026-11-28`, agora rebasada por merge de `origin/main`
+  em `2c9e9c7` (PR #44 integrado); os gates finais e o CI do PR #45 são a evidência de
+  integração desta revisão.
 - **Natureza:** resumo durável do W2.8. Não declara W2 concluído, não faz alegação de
   estabilidade/FPS e não mergeia nada. **W2.6** (render) é opcional e não foi iniciado;
-  `AppService::run` one-step continua pendente; W2.5b/W2.5c e o relatório W2.7 estão em
-  **PR #44** (aberto, não mergeado) e **não** fazem parte deste PR.
+  `AppService::run` one-step continua pendente; W2.5b/W2.5c e o relatório W2.7 estão
+  **integrados em `2c9e9c7` (PR #44)**; W2.8 é este PR #45.
 
 ## 1. Identidade e vereditos
 
@@ -19,7 +20,7 @@
 | Estado atual (t42) | `sha256(git diff HEAD)` = `f423a4cffd853a5d130786d7d35c6b2220877481264dbbe9ea7bd8e6ee8fef4c` (8 arquivos, +479/−21) |
 | Revisão independente | **t36 PASS**, sem blocker/high/medium; lows L1–L4 |
 | Reparo terminal | **t42** (L1–L4 + CLI v3), com gates próprios; não há revisão separada do t42 — os reparos foram verificados no código/testes e pelos gates |
-| PR | W2.8 (aberto contra `main`, **merge não autorizado**) |
+| PR | #45 (aberto contra `main`, **merge não autorizado**; W2.8 pendente de revisão direcionada) |
 
 ## 2. Preservação de v1/v2 (evidência cross-tree)
 
@@ -105,7 +106,9 @@ continua não habilitado (fora do escopo); os caminhos de edição v1/v2 permane
 - **Sem W2.5b/Arc, W2.6, W2.7 ou mudanças de wire** neste PR; **sem merge**.
 - Evidência histórica v1/v2 (fixtures, hashes e ADR) **não** foi reescrita.
 - **W2 não está completo**: W2.5b/W2.5c + W2.7 estão em **PR #44** (aberto, não mergeado);
-  W2.6 é opcional e não iniciado; `AppService::run` one-step continua pendente.
+  W2.6 é opcional e não iniciado; `AppService::run` one-step continua pendente. O PR #45
+  foi atualizado por merge de `origin/main` (`2c9e9c7`, PR #44) preservando as duas
+  entregas; a árvore final e o CI do PR são a evidência desta atualização.
 
 ## 10. Publicação
 

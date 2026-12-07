@@ -22,38 +22,30 @@
   hygiene/provenance (#40, `4993328`) and one global YM2612 selector with payload v9
   (#41, `1390841`, [ADR-0018](../adr/0018-ym2612-global-selector-and-payload-v9.md)).
   **There is no open W1.6/W1.7 work.**
-- **W2 — execution/verification contract: W2.1–W2.4 + the single-wire contract INTEGRATED
-  (PR #42/#43); W2.5b/W2.5c + the W2.7 G1–G6 report published for integration in PR #44
-  (open, not merged); W2.8 movie policy implemented, independently reviewed (t36 PASS) and
-  published for integration in this W2.8 PR (open, not merged); W2.6 (optional) is not
-  started; W2 is not complete.**
+- **W2 — execution/verification contract: W2.1–W2.4 + the single-wire contract INTEGRATED;
+  W2.5b/W2.5c and the W2.7 G1–G6 report INTEGRATED at `2c9e9c7` (PR #44); W2.8 movie policy in
+  this PR (t36 PASS + t42 fixes); W2.6 (optional) is not started; W2 is not complete.**
   PR #42 merged W2.1/W2.2 at `cbba190` (post-merge CI `46079267918` success). The W2.3a–c/
   W2.4a–b checkpoint and the single-wire simplification (`e94654e`) were merged through
-  **PR #43** at `70ac7fe5b4dfa358653caeabf07671a40e4956fb` (`70ac7fe`; owner merge on
-  2026-11-28), and the post-merge CI run **`46200534660`** (`headSha 70ac7fe`, workflow `CI`)
-  succeeded. Review trail: `t18` verification; `t19`→`t22`→`t23`→`t24`→`t25` (final PASS) for
-  W2.3/W2.4; `t26`→`t27`→`t29`→`t30` (final PASS) for the single-wire simplification, which
-  replaced the parallel v1/v2 selector/projection/header/probe with **one ChronoFork API
-  contract**. MCP stays `2025-03-26` with `_meta` accepted for non-version metadata, and
-  schema identifiers/persisted formats are preserved. **There is no public API stability
-  policy.**
-  **W2.5b/W2.5c** (Arc snapshot payload + lazy per-machine hash scratch; `Arc<BackendSnapshot>`
-  initial_state deferred; `reap()` deferred to W3.3) and the **W2.7 G1–G6 report** are
-  published for integration in **PR #44** (open, not merged; independent reviews `t34`/`t40`
-  PASS, t44 comment fix; no G-PERF gate pass and no FPS claim; the one-step
-  `AppService::run` is 52× the bulk primitive and remains an explicit pending item with
-  options A–D).
-  **W2.8** adds movie format v3 (`CFMOVIE3` = v2 body + explicit EveryStep policy tag),
-  keeps v1/v2 bytes (3369/`b6b23b82…`, 2412/`04964202…`) and replay unchanged, rejects
-  unsupported policy/format versions without fallback, validates the 2,000,000-step cap
-  before recording, and exposes `tas record --verification-policy every-step`; independent
-  review **t36 PASS**, `t42` fixes (cap, exports, anchored test, CLI) and gates 1684/0/1.
-  Durable summary: [docs/reviews/2026-11-28-w2-8/REPORT.md](../reviews/2026-11-28-w2-8/REPORT.md).
-  **W2.6** (optional render) is not started; W2 is not complete. Durable summaries in this
-  tree: [docs/reviews/2026-11-27-w2-checkpoint/REPORT.md](../reviews/2026-11-27-w2-checkpoint/REPORT.md)
-  and [docs/reviews/2026-11-28-w2-3-4-checkpoint/REPORT.md](../reviews/2026-11-28-w2-3-4-checkpoint/REPORT.md);
-  the W2.5b/W2.5c/W2.7 reports are in PR #44
-  (https://github.com/StealthC/ChronoFork/pull/44). Governing ADR:
+  **PR #43** at `70ac7fe5b4dfa358653caeabf07671a40e4956fb` (owner merge 2026-11-28; post-merge
+  CI `46200534660` success). **PR #44** merged W2.5b/W2.5c and the W2.7 evidence at
+  `2c9e9c73d2220328d5952aedf09fe86f6c5046c0`: `BackendSnapshot.payload` is an
+  `Arc<Vec<u8>>` (record-clone sharing, value equality), the Mega Drive scratch is lazy
+  (allocated on first hash/snapshot; machine creation at baseline, hash/snapshot gains
+  retained; residual session-create/status/inspect cost confounded and recorded without a
+  single-cause attribution), `Arc<BackendSnapshot>` initial_state and `reap()` remain
+  deferred (W3.3 for `reap`). The W2.7 report records the G1–G6 evidence, the one-step
+  `AppService::run` chunk at 52× the bulk primitive with options A–D, **no G-PERF/FPS claim**
+  (shared host, not calibrated), and that the historical ~3.65M steps/s is backend-step
+  throughput only. **W2.8** (movie v3 `CFMOVIE3` = v2 body + explicit EveryStep policy tag;
+  v1 3369/`b6b23b82…` and v2 2412/`04964202…` bytes/replay preserved; unsupported
+  policy/format rejected without fallback; 2,000,000-step record cap; CLI
+  `tas record --verification-policy every-step`, default legacy v1/v2) is independently
+  reviewed (t36 PASS) with t42 fixes and is delivered in this PR; durable summary
+  [docs/reviews/2026-11-28-w2-8/REPORT.md](../reviews/2026-11-28-w2-8/REPORT.md).
+  **W2.6 (optional render) is not started; W2 is not complete.** There is no public API
+  stability policy; MCP stays `2025-03-26` with `_meta` accepted for non-version metadata;
+  schema identifiers and persisted formats are preserved. Governing ADR:
   [ADR-0015](../adr/0015-verification-contract.md). Detail:
   [plan §4 W2 and its execution ledger](../superpowers/plans/2026-11-20-consolidation-and-agent-api.md#12-execution-ledger-2026-11-27)
   and the [W2 design](../superpowers/specs/2026-11-20-w2-verification-migration-design.md).
@@ -91,11 +83,12 @@
 
 ## Open Decisions
 
-- W2.1–W2.4 + the single-wire contract are integrated (`70ac7fe`). **W2.5b/W2.5c + the W2.7
-  report are in PR #44** (open, not merged) and **W2.8 is published for integration in the
-  W2.8 PR** (open, not merged); **W2.6 (optional) is not started**, the one-step
-  `AppService::run` remains pending with the W2.7 evidence, and **W2 is not complete**. Do
-  not describe any checkpoint as merged and do not claim a G-PERF/FPS result.
+- W2.1–W2.4 and the **single ChronoFork API contract** are integrated at `70ac7fe` (PR #43);
+  W2.5b/W2.5c + the W2.7 report are integrated at `2c9e9c7` (PR #44); **W2.8 movie policy is
+  in this PR** (t36 PASS + t42 fixes); **W2.6 (optional) is not started; W2 is not complete.**
+  There is no public API stability policy (the former v1/v2 selector is historical ADR
+  context only). `AppService::run`'s one-step batching remains an explicit pending item with
+  the W2.7 evidence (52× vs the bulk primitive; options A–D); no G-PERF/FPS claim.
 - The W3.1 p95 latency target needs a measured test on a calibrated runner before W3.1
   can be called closed; the scale and no-deadlock behaviour is already covered.
 - Phase 8.5 must have its plan's port-3 rule corrected before execution (plan W5.2
@@ -103,21 +96,27 @@
 
 ## Blockers
 
-- **None.** W2.1–W2.4 + single-wire are integrated at `70ac7fe` (PR #43, post-merge CI
-  `46200534660` green). W2.5b/W2.5c + the W2.7 report are published in PR #44 and W2.8 is
-  published in the W2.8 PR; both PRs are open and **not merged**. W2.6 is optional and not
-  started.
+- **None.** W2.1–W2.4 and the single-wire contract are integrated at `70ac7fe` (PR #43) with
+  the post-merge CI run `46200534660` green; W2.5b/W2.5c and the W2.7 report are integrated
+  at `2c9e9c7` (PR #44). W2.8 movie policy is in this PR; W2.6 is optional and not started.
 - **Tracked, not blocking:** W3.4/W3.4a/W3.5 and W5 remain pending as recorded below;
-  W3.1's p95 measurement waits on a calibrated runner.
+  W3.1's p95 measurement waits on a calibrated runner. `AppService::run` one-step batching
+  awaits a cost/alternatives evaluation (it is not end-to-end performance).
 
 ## Evidence
 
-- Durable W2 checkpoint summaries in this tree:
+- Durable W2 checkpoint summaries:
   [docs/reviews/2026-11-27-w2-checkpoint/REPORT.md](../reviews/2026-11-27-w2-checkpoint/REPORT.md)
-  (W2.1/W2.2), [docs/reviews/2026-11-28-w2-3-4-checkpoint/REPORT.md](../reviews/2026-11-28-w2-3-4-checkpoint/REPORT.md)
-  (W2.3/W2.4 + single wire) and
-  [docs/reviews/2026-11-28-w2-8/REPORT.md](../reviews/2026-11-28-w2-8/REPORT.md) (W2.8);
-  the W2.5b/W2.5c/W2.7 reports are in PR #44. Full reports and raw logs stay in the ignored
+  (W2.1/W2.2, merged at `cbba190`),
+  [docs/reviews/2026-11-28-w2-3-4-checkpoint/REPORT.md](../reviews/2026-11-28-w2-3-4-checkpoint/REPORT.md)
+  (W2.3/W2.4 + single wire, integrated at `70ac7fe`),
+  [docs/reviews/2026-11-28-w2-5b/REPORT.md](../reviews/2026-11-28-w2-5b/REPORT.md) and
+  [docs/reviews/2026-11-28-w2-5c/REPORT.md](../reviews/2026-11-28-w2-5c/REPORT.md)
+  (integrated at `2c9e9c7`),
+  [docs/reviews/2026-11-28-w2-7-gperf/REPORT.md](../reviews/2026-11-28-w2-7-gperf/REPORT.md)
+  (W2.7, integrated at `2c9e9c7`, no G-PERF pass), and
+  [docs/reviews/2026-11-28-w2-8/REPORT.md](../reviews/2026-11-28-w2-8/REPORT.md) (W2.8, this
+  PR); the full checkpoint reports and raw logs stay in the ignored
   `.research/consolidation-w2-2026-11-27/` evidence tree.
 - Quality gates and their historical records:
   [quality-gates.md](../quality/quality-gates.md); behaviour-preservation evidence:
@@ -137,9 +136,9 @@
 
 ## Recommended Next Step
 
-Integrate/evaluate **PR #44** (W2.5b/W2.5c + W2.7 report; open, not merged) and this **W2.8
-PR** (movie v3 policy; open, not merged). **W2.6** (optional render) is not started, the
-one-step `AppService::run` remains pending with the W2.7 options A–D, **W2 is not complete**,
-and no merge/G-PERF/FPS/stability claim may be made. There is no public API stability policy.
-Do not start 8.5. In parallel, close the W3.1 p95 evidence gap and continue with W3.4 →
+Evaluate/land **this W2.8 PR** (movie v3 policy; t36 PASS + t42 fixes) now that W2.5b/W2.5c +
+W2.7 are integrated at `2c9e9c7`; the one-step `AppService::run` remains pending with the
+W2.7 options A–D and **W2.6** (optional render) is not started. **W2 is not complete** and no
+merge/stability/G-PERF/FPS claim may be made. There is no public API stability policy. Do not
+start 8.5. In parallel, close the W3.1 p95 evidence gap and continue with W3.4 →
 W3.4a/W3.5. Keep 8.7/8.8/M9 deferred and M8 open, per O-2.

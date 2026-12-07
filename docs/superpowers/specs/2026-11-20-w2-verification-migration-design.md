@@ -15,14 +15,25 @@
   cancelled > deadline > halted reason priority. A later consolidation removed the parallel
   v1/v2 wire entirely: the server, transport, typed client, MCP adapter, CLI and GUI serve
   and decode one current contract, with no public API stability policy yet; the MCP protocol
-  stays `2025-03-26` and `_meta` remains accepted for non-version metadata. **W2-8** landed
-  the movie-policy rule: new recordings through the v3 entry points write v3 (`CFMOVIE3`, the v2 body plus an explicit
-  every-step policy tag) because the stored shape changed; v1/v2 files remain readable and
-  replay through `step_verified`, and an unsupported policy tag is rejected with a typed
-  error rather than falling back. The legacy v1/v2 recording entry points remain for
-  compatibility; `tas record --verification-policy every-step` is the explicit CLI v3 path,
-  and the v3 entry points validate the 2,000,000-step cap before executing any step. W2-5,
-  W2-6 and W2-7 remain pending.
+  stays `2025-03-26` and `_meta` remains accepted for non-version metadata. W2-5b landed the
+  narrow part of §7 (the net effect is a W2-7 measurement): `BackendSnapshot.payload` is
+  `Arc<Vec<u8>>` (value equality)
+  and the Mega Drive state body/framing is written into a reused scratch buffer with unchanged
+  payload bytes; `Arc<BackendSnapshot>` initial_state is deferred (a shared payload already
+  makes its clone an `Arc` bump) and `reap()` is deferred to W3.3 (t32 found no W2.5
+  performance win). The sharing claim covers snapshot/checkpoint record clones only: a fork
+  still restores the payload, produces a fresh child initial snapshot and serializes the
+  record in `adopt_snapshot` to measure length. **W2.5c** makes the scratch lazy: machine
+  creation no longer pays the buffer allocation, the W2.5b hash/snapshot gains remain, and
+  the residual session-create/status/inspect costs are recorded with the W2.7 evidence
+  (confounded, not attributed to one cause). W2-5b/W2-5c and the W2-7 G1–G6 report are
+  integrated at `2c9e9c7`; the one-step `AppService::run` remains pending with options A–D
+  and no G-PERF/FPS claim is made. **W2-8** is the movie-policy delivery in this PR: v3
+  `CFMOVIE3` = the v2 body plus one explicit every-step policy tag; v1/v2 bytes/readers and
+  old replay are unchanged; an unsupported policy tag is rejected with a typed error, the
+  2,000,000-step cap is validated before recording, and `tas record --verification-policy
+  every-step` is the explicit CLI v3 path (absent keeps the legacy v1/v2 writer). **W2-6
+  (optional render) remains not started; W2 is not complete.**
 - **Date:** 2026-11-20.
 - **Baseline of the census:** `origin/main` `b8d63a17349e672ba6945eaba3379cec38cf9d1b`
   (`b8d63a1`). The §1.2/§1.3 counts were measured on a clean extraction of that commit

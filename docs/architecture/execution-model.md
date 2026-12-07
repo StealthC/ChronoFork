@@ -352,17 +352,35 @@ The payload is opaque. Decoding validates magic, version, lengths, UTF-8 strings
 checksum and trailing bytes. Version mismatch is an explicit error, not a
 best-effort parse.
 
+`BackendSnapshot.payload` is an `Arc<Vec<u8>>`: cloning a snapshot or a checkpoint record
+shares the payload bytes, and equality/hashing compare the bytes (never pointer identity).
+The serialized payload and outer checkpoint format are unchanged. On the producing side the
+Mega Drive serializer writes the canonical body into a reused per-machine scratch buffer
+(behind `RefCell`, `Send` but not shared across threads) and hashes the `STATE_MAGIC`-prefixed
+bytes in place, so verified hashing and snapshot capture do not allocate a second framing
+buffer. The scratch is allocated on first use, not at machine creation (W2.5c), so creating
+a machine pays no buffer allocation; the small session-create/status/inspect residual is
+recorded with the W2.7 evidence and is not attributed to a single cause here. The ordinary
+digest-free `step` builds no body and is unaffected.
+
 Movie artifacts carry their verification policy. `.cfmovie` v1 and v2 remain readable and
 replay through `step_verified` with their stored expectations; a recording made through the
-new v3 entry points writes v3
-(`CFMOVIE3`), whose only shape change is the explicit policy tag (`1` = every recorded step
-verified). The reader rejects any policy tag it cannot honour with a typed `unsupported
-policy` error before importing the checkpoint or executing a step, so a file is never
-silently stepped with weaker verification. The movie format version is bumped whenever the
-stored shape changes; no v1/v2 bytes are reinterpreted. The legacy v1/v2 recording entry
-points remain for compatibility; `tas record --verification-policy every-step` is the
-explicit CLI v3 path, and omitting it keeps the legacy default. The v3 entry points validate
-the 2,000,000-step cap before executing a step, so a successful recording always encodes.
+new v3 entry points writes v3 (`CFMOVIE3`), whose only shape change is the explicit policy
+tag (`1` = every recorded step verified). The reader rejects any policy tag it cannot honour
+with a typed `unsupported policy` error before importing the checkpoint or executing a step,
+so a file is never silently stepped with weaker verification. The movie format version is
+bumped whenever the stored shape changes; no v1/v2 bytes are reinterpreted. The legacy v1/v2
+recording entry points remain for compatibility; `tas record --verification-policy
+every-step` is the explicit CLI v3 path, and omitting it keeps the legacy default. The v3
+entry points validate the 2,000,000-step cap before executing a step, so a successful
+recording always encodes.
+
+`Session::initial_state`
+remains an owned `BackendSnapshot` (deferred: with the shared payload its clone is one `Arc`
+bump), and `reap()` remains unimplemented (deferred to W3.3; no measured W2.5 win). A fork
+still restores the payload and produces a fresh child initial snapshot, and `adopt_snapshot`
+still serializes the record to measure length; the net effect of the sharing and of the
+in-place hashing is a W2.7 measurement, not a claim made here.
 
 ## Host time and nondeterminism policy
 

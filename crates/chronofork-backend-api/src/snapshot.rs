@@ -4,6 +4,8 @@
 //! The session layer adds stable identifiers, lineage and an outer serialization
 //! format without inspecting the payload.
 
+use std::sync::Arc;
+
 use chronofork_core::{StateHash, Tick};
 
 use crate::descriptor::BackendId;
@@ -21,7 +23,9 @@ pub struct BackendSnapshot {
     tick: Tick,
     config_hash: StateHash,
     state_hash: StateHash,
-    payload: Vec<u8>,
+    /// Shared backend payload. Equality is **value equality** on the bytes; no
+    /// identity comparison is part of this type's contract.
+    payload: Arc<Vec<u8>>,
 }
 
 impl BackendSnapshot {
@@ -34,7 +38,7 @@ impl BackendSnapshot {
         tick: Tick,
         config_hash: StateHash,
         state_hash: StateHash,
-        payload: Vec<u8>,
+        payload: impl Into<Arc<Vec<u8>>>,
     ) -> Self {
         Self {
             backend_id,
@@ -43,7 +47,7 @@ impl BackendSnapshot {
             tick,
             config_hash,
             state_hash,
-            payload,
+            payload: payload.into(),
         }
     }
 
@@ -87,6 +91,16 @@ impl BackendSnapshot {
     /// Returns the backend-owned payload.
     #[must_use]
     pub fn payload(&self) -> &[u8] {
+        self.payload.as_slice()
+    }
+
+    /// Returns the shared payload handle.
+    ///
+    /// Cloning a snapshot clones this handle, so the payload bytes are shared
+    /// rather than copied. Equality and hashing still compare the bytes; callers
+    /// must not treat pointer identity as machine identity.
+    #[must_use]
+    pub fn payload_arc(&self) -> &Arc<Vec<u8>> {
         &self.payload
     }
 }
@@ -142,6 +156,8 @@ pub fn validate_envelope(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use chronofork_core::{StateHash, Tick};
 
     use super::{BackendSnapshot, validate_envelope};
@@ -184,6 +200,44 @@ mod tests {
     fn matching_envelope_is_accepted() {
         let snapshot = snapshot_with(BACKEND_ID, BACKEND_VERSION, FORMAT_VERSION, CONFIG_HASH);
         assert_eq!(validate(&snapshot), Ok(()));
+    }
+
+    #[test]
+    fn payload_sharing_is_observable() {
+        let snapshot = snapshot_with(BACKEND_ID, BACKEND_VERSION, FORMAT_VERSION, CONFIG_HASH);
+        let cloned = snapshot.clone();
+        assert!(
+            Arc::ptr_eq(snapshot.payload_arc(), cloned.payload_arc()),
+            "a snapshot clone shares its payload allocation"
+        );
+        assert!(Arc::strong_count(snapshot.payload_arc()) >= 2);
+        assert_eq!(snapshot.payload(), cloned.payload());
+        assert_eq!(snapshot, cloned);
+    }
+
+    #[test]
+    fn payload_equality_is_value_equality_not_identity() {
+        let first = snapshot_with(BACKEND_ID, BACKEND_VERSION, FORMAT_VERSION, CONFIG_HASH);
+        let second = snapshot_with(BACKEND_ID, BACKEND_VERSION, FORMAT_VERSION, CONFIG_HASH);
+        assert!(
+            !Arc::ptr_eq(first.payload_arc(), second.payload_arc()),
+            "independently constructed snapshots do not share an allocation"
+        );
+        assert_eq!(
+            first, second,
+            "equal bytes are equal snapshots regardless of allocation identity"
+        );
+
+        let different = BackendSnapshot::new(
+            BackendId::new(BACKEND_ID),
+            BACKEND_VERSION,
+            FORMAT_VERSION,
+            Tick::from_raw(42),
+            CONFIG_HASH,
+            StateHash::from_bytes([0x22; 32]),
+            vec![1, 2, 4],
+        );
+        assert_ne!(first, different, "different payload bytes are unequal");
     }
 
     #[test]

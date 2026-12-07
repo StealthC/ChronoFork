@@ -773,7 +773,7 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_restore_round_trips_exact_state() {
+    fn restore_round_trips_through_the_same_digest() {
         let factory = SyntheticBackendFactory::default();
         let mut machine = factory.create().expect("machine");
         for _ in 0..11 {
@@ -788,6 +788,33 @@ mod tests {
         }
         machine.restore(&snapshot).expect("restore");
         assert_eq!(machine.state_hash().expect("inspect digest"), expected);
+    }
+
+    // Provenance: recorded in the single-tree Arc-payload change tree (design §7.2/§11.3
+    // scaffold). The real R2b cross-tree capture is W2.7's procedure; these constants are
+    // re-recorded there with that note. Assertions/logic unchanged.
+    #[test]
+    fn recorded_synthetic_digest_is_stable() {
+        let factory = SyntheticBackendFactory::default();
+        let mut first = factory.create().expect("first machine");
+        let mut second = factory.create().expect("second machine");
+        for _ in 0..11 {
+            first.step(InputFrame::new(3)).expect("first step");
+            second.step(InputFrame::new(3)).expect("second step");
+        }
+        let first_snapshot = first.snapshot().expect("first snapshot");
+        let second_snapshot = second.snapshot().expect("second snapshot");
+        assert_eq!(first_snapshot, second_snapshot);
+        assert_eq!(first_snapshot.payload(), second_snapshot.payload());
+        assert_eq!(first_snapshot.payload().len(), 285);
+        assert_eq!(
+            chronofork_core::hash_bytes(first_snapshot.payload()).to_hex(),
+            "0fd739ed65ed6567a267b466ab59a60923578827bc9923e27ee0900e449ac2cb"
+        );
+        assert_eq!(
+            first_snapshot.state_hash().to_hex(),
+            "211edd407ad3c3d7f7fab54e5662380f2b0733f5088137a529675ad1bb2d6d42"
+        );
     }
 
     #[test]
@@ -820,7 +847,7 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_from_other_program_is_rejected() {
+    fn restore_rejects_a_snapshot_from_another_program() {
         let first = SyntheticBackendFactory::new(
             SyntheticProgram::new(DEFAULT_PROGRAM.to_vec()).expect("program"),
         );

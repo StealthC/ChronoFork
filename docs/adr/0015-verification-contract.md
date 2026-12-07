@@ -68,19 +68,37 @@
   above, including `state_hash`); it has **no public API stability policy yet**. The earlier
   version-negotiation text is kept as historical decision context, not as a current
   compatibility promise.
-  **W2.8** landed the movie-policy rule: recordings made through the new v3 entry
-  points write movie format **v3**
-  (`CFMOVIE3`), which is the v2 body plus one explicit verification-policy tag
-  (`1` = every recorded step verified). The stored shape changed, so the format version
-  was bumped; the v1 (`CFMOVIE1`) and v2 (`CFMOVIE2`) reader paths are unchanged and old
-  movies replay through `step_verified` with their stored per-step digests. A v3 movie
-  whose policy tag this build cannot honour is rejected with a typed `UnsupportedPolicy`
-  before any import or step; there is no silent fallback to `step`. The legacy v1/v2
-  recording entry points remain for compatibility; the CLI exposes the choice explicitly as
-  `tas record --verification-policy every-step` (absent keeps the legacy v1/v2 writer). The v3
-  recording entry points validate the 2,000,000-step cap before executing any step, so a
-  successful recording cannot return a movie the encoder rejects. **W2.5–W2.7** are not
-  implemented in this tree. Evidence:
+  **W2.5b** landed the narrow buffer work: `BackendSnapshot.payload` is an
+  `Arc<Vec<u8>>` (value equality; no pointer-identity semantics), so snapshot and checkpoint
+  **record clones** share the payload allocation instead of copying it. A fork still restores
+  the payload and produces a fresh child initial snapshot, and `adopt_snapshot` still
+  serializes the record to measure its length (session.rs); the sharing claim covers record
+  clones only. **W2.5c** makes the Mega Drive scratch lazy: the serializer writes the
+  canonical body into a per-machine scratch buffer allocated on the first hash or snapshot,
+  so machine creation pays no buffer allocation; the `STATE_MAGIC` prefix is hashed in place
+  (no second framing allocation, no lock on the ordinary path). The serialized
+  payload/checkpoint bytes are unchanged. The W2.7 evidence records that the direct, verified
+  and snapshot gains are retained while session-create/status/inspect still show a small
+  residual; that probe removes the scratch together with the W2.5b serializer refactor, so it
+  cannot isolate a single cause — Arc/layout or codegen/measurement effects remain
+  confounded — and this ADR does not attribute one. The net effect of the sharing and of
+  replacing the codegen-motivated direct hash path remains a **W2.7** measurement, per the
+  design. `Arc<BackendSnapshot>` for
+  `Session::initial_state` is **deferred**: with a shared payload the remaining clone is one
+  `Arc` bump, so a type change is not justified by the measurement. `reap()` is **not
+  implemented**: the t32 baseline found no W2.5 performance win and the registry already
+  holds `Arc<Mutex<Session>>`; safe removal remains a W3.3/owner integration concern.
+  **W2.5c** is integrated at `2c9e9c7`: the scratch is allocated on the first hash or
+  snapshot, so machine creation pays no buffer allocation while the W2.5b gains remain.
+  **W2.7** published the G1–G6 evidence at the same merge: the one-step `AppService::run`
+  chunk is 52× the bulk primitive and remains an explicit pending item with options A–D; no
+  G-PERF/FPS claim is made (shared host, not a calibrated runner).
+  **W2.8** (this PR) adds movie format **v3** (`CFMOVIE3` = v2 body + one explicit
+  every-step policy tag): v1/v2 readers/bytes and old replay are unchanged, an unsupported
+  policy tag is rejected with a typed `UnsupportedPolicy` before import/step, the v3 entry
+  points validate the 2,000,000-step cap before recording, and the CLI exposes the choice
+  explicitly as `tas record --verification-policy every-step` (absent keeps the legacy v1/v2
+  writer). **W2.6 (optional render) is not implemented; W2 is not complete. Evidence:
   `crates/chronofork-backend-api/src/traits.rs` (the `StepOutcome` compile-fail doctest
   pins the absence of the digest field),
   `crates/chronofork-backend-api/tests/w2_verified.rs` (`verified_step_hashes_exactly_once_per_step`),
@@ -98,11 +116,7 @@
   `cancellation_is_observable_without_a_lock`); status/inspection:
   `crates/chronofork-megadrive/tests/w2_status.rs` (`status_has_no_hash_or_copy`,
   `status_registers_are_bounded_and_separated`) and
-  `crates/chronofork-service/tests/w2_status.rs` (`list_does_not_inspect`); movie
-  policy: `crates/chronofork-sessions/tests/movie_v2.rs`
-  (`old_v1_and_v2_movies_replay_with_stored_expectations`,
-  `new_recordings_declare_the_v3_policy`,
-  `unsupported_movie_policy_is_rejected_without_fallback`).
+  `crates/chronofork-service/tests/w2_status.rs` (`list_does_not_inspect`).
 - **Date:** 2026-11-20.
 - **Milestone:** M8 (functional Mega Drive emulator) and the product-consolidation phase.
 - **Related:** [ADR-0014](0014-v1-scope-single-user-loopback.md) (v1 scope),
