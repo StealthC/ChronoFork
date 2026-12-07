@@ -13,9 +13,9 @@
 //! - **progress** of the running operation is readable from the journal over the
 //!   same socket while the run holds its session owner.
 //!
-//! Every request declares API wire v2: the control operations and the reconciliation
-//! input/result fields are v2-only (ADR-0016 §Compatibility), so a request without the
-//! header is served the v1 shape and cannot name them.
+//! Every request uses the single ChronoFork API contract: the control operations and the
+//! reconciliation input/result fields are part of that one contract (ADR-0016 §2), and the
+//! former v1/v2 selector was removed on 2026-11-28 (ADR-0016 amendment).
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};

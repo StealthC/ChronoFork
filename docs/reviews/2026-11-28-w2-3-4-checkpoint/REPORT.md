@@ -1,27 +1,37 @@
 # Checkpoint W2.3/W2.4 — resumo durável
 
-- **Versão:** 1.0 — 2026-11-28 (America/Fortaleza).
-- **Estado:** **implementado e publicado para avaliação externa; não mergeado.**
-  Branch `agent/w2-3-2026-11-27` sobre a base `cbba190`; o PR do checkpoint é aberto contra
-  `main` e **o merge não está autorizado**. A avaliação do dono é o próximo passo.
+- **Versão:** 1.1 — 2026-11-28 (America/Fortaleza).
+- **Estado:** **implementado e integrado em `main`.** O PR #43 foi mergeado pelo dono no
+  commit de merge `70ac7fe5b4dfa358653caeabf07671a40e4956fb` (`70ac7fe`) e o CI pós-merge
+  `46200534660` (`headSha 70ac7fe`, workflow `CI`) **concluiu com sucesso** em
+  2026-11-28T23:15:26Z. A branch do checkpoint era `agent/w2-3-2026-11-27` sobre a base
+  `cbba190`.
+- **Nota de supersessão (2026-11-28, pós-merge `70ac7fe`):** o contrato único ChronoFork
+  substituiu a matriz v1/v2; qualquer texto abaixo que descreva v1 e v2 como wires
+  coexistentes é **histórico** (mantido como evidência/ADR), não uma promessa atual.
 - **Natureza:** resumo durável para permanecer rastreável depois que o worktree de tarefa for
   removido. Não é uma nova fonte de verdade: escopo/capacidade continuam em
   [`docs/roadmap/milestones.md`](../../roadmap/milestones.md), as decisões nos
   [ADRs](../../adr/README.md) e o estado de execução em
   [`docs/planning/STATE.md`](../../planning/STATE.md) e
   [`docs/planning/ROADMAP.md`](../../planning/ROADMAP.md).
-- **Não declara W2 concluído, M8 concluído nem desempenho de jogo.** W2.5–W2.8 não foram
-  iniciados e v2 é servido, mas não promovido, até o W3.6.
+- **Não declara W2 concluído, M8 concluído nem desempenho de jogo.** W2.5/W2.7/W2.8 são os
+  próximos blocos; W2.6 (opcional) não foi iniciado; a única wire ChronoFork é o contrato
+  único; não há política pública de estabilidade da API; MCP `2025-03-26`/`_meta`
+  (metadado não-versionado) e identificadores de schema/formatos persistidos são preservados.
 
 ## 1. Identidade e veredito
 
 | Item | Valor |
 |---|---|
-| Base / HEAD | `cbba190e201e6e8bae6a6de3239e5069479427cb` (`cbba190`, `main`) |
+| Base do checkpoint | `cbba190e201e6e8bae6a6de3239e5069479427cb` (`cbba190`) |
 | Branch do checkpoint | `agent/w2-3-2026-11-27` |
+| Merge final | **PR #43** mergeado em `main` no commit **`70ac7fe5b4dfa358653caeabf07671a40e4956fb`** (`70ac7fe`), owner merge em 2026-11-28 |
+| CI pós-merge | run **`46200534660`** (`headSha 70ac7fe`, workflow `CI`): **success** (completed 2026-11-28T23:15:26Z) |
+| Single-wire | commit `e94654eab6e18b7e3eaa61c5b76f48635fe665d7` (integrado no merge) |
 | `sha256(git diff)` revisado | `ac32fb9d726b3f65d488412b27451229c345b1f2d2815080b9f897d0cb401b9b` (64 arquivos rastreados, +1738/−864; 9 arquivos novos bindados por SHA-256) |
 | Commit de implementação | `60e5207556d7eaab04fa42db1605eef44e5af74d` |
-| Veredito de revisão final | **t25 PASS** (revisão adversarial independente); autoriza apenas a avaliação externa, não merge nem W2.5+/W3.6 |
+| Vereditos finais | **t25 PASS** (W2.3/W2.4) e **t30 PASS** (contrato único); `t19`/`t23`/`t27` foram NEEDS_REVISION e não são citados como PASS |
 | Evidência bruta (ignorada) | `.research/consolidation-w2-2026-11-27/{CHECKPOINT-W2-3-4.md,w2-3-4-verify/,w2-3-4-review/,w2-3-4-review-final/,repair-t22/,repair-t24/,t20/}` |
 
 ## 2. Escopo entregue
@@ -102,16 +112,20 @@ W2.8 (política de movie) e a promoção cliente/GUI de v2 (W3.6). W2 **não** e
 ## 6. Pendências
 
 W2.5 (buffers/`Arc`/`reap`), W2.6 (render opcional), W2.7 (G-PERF) e W2.8 (política de movie)
-só após a avaliação externa deste checkpoint. W3.6 trata da promoção cliente/GUI de v2. Nada
-disso foi iniciado e nenhum merge é reivindicado ou autorizado por este resumo.
+são os próximos blocos (W2.6 é opcional e não foi iniciado). A promoção cliente/GUI do
+contrato único (sem selectors de versão) continua no W3.6. Nada disso foi iniciado; W2 não
+está completo. As avaliações `AppService::run` one-step e a medição de overhead de
+sessão/serviço no W2.7 permanecem pendências explícitas, e o número histórico ~3,65M passos/s
+é throughput de passos de backend, não desempenho ponta-a-ponta.
 
 ## 7. Atualização 2.0 — contrato único ChronoFork (2026-11-28)
 
 - **Estado:** a simplificação para um único contrato foi revisada de forma independente como
   **t30 PASS** (veredito final; o t27 anterior havia sido NEEDS_REVISION por documentação) e
-  publicada no mesmo **PR #43**, que segue **aguardando avaliação externa e não foi mergeado**.
-  Base do checkpoint: commit `72494c7`; a simplificação é um commit lógico adicional na branch
-  `agent/w2-3-2026-11-27`. Diff revisado (antes do commit):
+  **integrada em `main`** no PR #43 (merge `70ac7fe`; CI pós-merge `46200534660` success).
+  O commit de simplificação é `e94654eab6e18b7e3eaa61c5b76f48635fe665d7`, aplicado sobre
+  `72494c7` na branch `agent/w2-3-2026-11-27` (o trabalho de implementação anterior foi
+  `60e5207`). Diff revisado (antes do commit):
   `sha256 d8348bb6f22db273d44cba2d7b009083ee7144fae9bde09475e9992738dce4e2` (42 arquivos
   rastreados, +337/−1546, 2 arquivos novos de teste).
 - **O que foi removido:** `ApiVersion`, o módulo `service/src/version.rs`, `WIRE_VERSION`, a
