@@ -97,6 +97,7 @@ struct RecordOptions {
     axes: Option<[i16; 4]>,
     keys: Option<u64>,
     anchor_interval: Option<u64>,
+    verification_policy: Option<String>,
     root: Option<PathBuf>,
     session: Option<u64>,
     snapshot: Option<u64>,
@@ -154,6 +155,11 @@ fn parse_record_options(args: &[String]) -> Result<RecordOptions, CliError> {
                 parse_u64(option_value(args, &mut index, &flag)?, &flag)?,
                 &flag,
             )?,
+            "--verification-policy" => set_once(
+                &mut parsed.verification_policy,
+                option_value(args, &mut index, &flag)?.to_owned(),
+                &flag,
+            )?,
             "--root" => set_once(
                 &mut parsed.root,
                 PathBuf::from(option_value(args, &mut index, &flag)?),
@@ -178,8 +184,9 @@ fn parse_record_options(args: &[String]) -> Result<RecordOptions, CliError> {
                 return Err(CliError(format!(
                     "unknown `tas record` option `{other}`; expected --movie <FILE> \
                      --steps <N> --input <U32> --ports <P1,P2,P3> --axes <A0,A1,A2,A3> \
-                     --keys <U64> --anchor-interval <N> --movie-id <U64> --name <NAME> \
-                     --root <DIR> --session <KEY> --snapshot <KEY> --rom <FILE>"
+                     --keys <U64> --anchor-interval <N> --verification-policy every-step \
+                     --movie-id <U64> --name <NAME> --root <DIR> --session <KEY> \
+                     --snapshot <KEY> --rom <FILE>"
                 )));
             }
         }
@@ -261,6 +268,16 @@ fn tas_record(args: &[String]) -> Result<(), Box<dyn Error>> {
         .movie
         .as_deref()
         .ok_or_else(|| CliError("`tas record` requires `--movie <FILE>`".to_owned()))?;
+    let v3_requested = options.verification_policy.is_some();
+    if let Some(policy) = &options.verification_policy
+        && policy != "every-step"
+    {
+        return Err(CliError(format!(
+            "`--verification-policy` must be `every-step` (the only movie policy this \
+             build can verify), got `{policy}`"
+        ))
+        .into());
+    }
     if options.session.is_some() && options.root.is_none() {
         return Err(
             CliError("`--session` requires `--root <DIR>` in `tas record`".to_owned()).into(),
@@ -289,10 +306,11 @@ fn tas_record(args: &[String]) -> Result<(), Box<dyn Error>> {
     // The v2 writer is used only when a multi-device flag is present or the
     // anchor interval is positive; a plain record (and `--anchor-interval 0`
     // alone) stays on the unchanged v1 path.
-    let v2_requested = options.ports.is_some()
+    let v2_shape = options.ports.is_some()
         || options.axes.is_some()
         || options.keys.is_some()
         || requested_interval > 0;
+    let v2_requested = v3_requested || v2_shape;
     let steps = if v2_requested {
         if steps > MAX_V2_STEPS as u64 {
             return Err(CliError(format!(
@@ -342,7 +360,13 @@ fn tas_record(args: &[String]) -> Result<(), Box<dyn Error>> {
             (manager, source)
         }
     };
-    let movie = if v2_requested {
+    let movie = if v3_requested {
+        if v2_shape {
+            Movie::record_v3_anchored(&mut manager, source, meta, &inputs, anchor_interval)?
+        } else {
+            Movie::record_v3(&mut manager, source, meta, &inputs)?
+        }
+    } else if v2_requested {
         Movie::record_v2(&mut manager, source, meta, &inputs, anchor_interval)?
     } else {
         Movie::record(&mut manager, source, meta, &inputs)?
@@ -1118,6 +1142,9 @@ pub(crate) fn print_help() {
     println!("  --axes <A0,A1,A2,A3> Axes 0-3 as exactly four comma-separated decimal signed");
     println!("                     16-bit values, fixed every step (selects format v2)");
     println!("  --keys <U64>       Keyboard bitmap, decimal, fixed every step (selects v2)");
+    println!("  --verification-policy every-step");
+    println!("                        Write movie format v3 with an explicit every-step");
+    println!("                        verification policy (default keeps v1/v2 compatibility).");
     println!("  --anchor-interval <N> Record an anchor after every N recorded steps; 0 (the");
     println!("                     default) records none. N > 0 selects format v2 and requires");
     println!("                     N <= --steps and a predicted anchor count <= {MAX_ANCHORS}");

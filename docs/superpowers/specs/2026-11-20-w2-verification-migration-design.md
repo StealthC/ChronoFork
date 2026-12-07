@@ -26,7 +26,14 @@
   record in `adopt_snapshot` to measure length. **W2.5c** makes the scratch lazy: machine
   creation no longer pays the buffer allocation, the W2.5b hash/snapshot gains remain, and
   the residual session-create/status/inspect costs are recorded with the W2.7 evidence
-  (confounded, not attributed to one cause). W2-6, W2-7 and W2-8 remain pending.
+  (confounded, not attributed to one cause). W2-5b/W2-5c and the W2-7 G1–G6 report are
+  integrated at `2c9e9c7`; the one-step `AppService::run` remains pending with options A–D
+  and no G-PERF/FPS claim is made. **W2-8** is the movie-policy delivery in this PR: v3
+  `CFMOVIE3` = the v2 body plus one explicit every-step policy tag; v1/v2 bytes/readers and
+  old replay are unchanged; an unsupported policy tag is rejected with a typed error, the
+  2,000,000-step cap is validated before recording, and `tas record --verification-policy
+  every-step` is the explicit CLI v3 path (absent keeps the legacy v1/v2 writer). **W2-6
+  (optional render) remains not started; W2 is not complete.**
 - **Date:** 2026-11-20.
 - **Baseline of the census:** `origin/main` `b8d63a17349e672ba6945eaba3379cec38cf9d1b`
   (`b8d63a1`). The §1.2/§1.3 counts were measured on a clean extraction of that commit

@@ -88,7 +88,17 @@
   `Arc` bump, so a type change is not justified by the measurement. `reap()` is **not
   implemented**: the t32 baseline found no W2.5 performance win and the registry already
   holds `Arc<Mutex<Session>>`; safe removal remains a W3.3/owner integration concern.
-  **W2.6–W2.8** are not implemented. Evidence:
+  **W2.5c** is integrated at `2c9e9c7`: the scratch is allocated on the first hash or
+  snapshot, so machine creation pays no buffer allocation while the W2.5b gains remain.
+  **W2.7** published the G1–G6 evidence at the same merge: the one-step `AppService::run`
+  chunk is 52× the bulk primitive and remains an explicit pending item with options A–D; no
+  G-PERF/FPS claim is made (shared host, not a calibrated runner).
+  **W2.8** (this PR) adds movie format **v3** (`CFMOVIE3` = v2 body + one explicit
+  every-step policy tag): v1/v2 readers/bytes and old replay are unchanged, an unsupported
+  policy tag is rejected with a typed `UnsupportedPolicy` before import/step, the v3 entry
+  points validate the 2,000,000-step cap before recording, and the CLI exposes the choice
+  explicitly as `tas record --verification-policy every-step` (absent keeps the legacy v1/v2
+  writer). **W2.6 (optional render) is not implemented; W2 is not complete. Evidence:
   `crates/chronofork-backend-api/src/traits.rs` (the `StepOutcome` compile-fail doctest
   pins the absence of the digest field),
   `crates/chronofork-backend-api/tests/w2_verified.rs` (`verified_step_hashes_exactly_once_per_step`),
