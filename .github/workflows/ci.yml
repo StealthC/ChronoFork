@@ -32,10 +32,10 @@ on:
   push:
     branches: ["main"]
   pull_request:
-  schedule:
+  #schedule:
     # 03:17 UTC on weekdays: after the common dependency-update window, off the
     # :00 stampede that delays cron jobs on shared runners.
-    - cron: "17 3 * * 1-5"
+    #- cron: "17 3 * * 1-5"
   workflow_dispatch:
     inputs:
       nightly:
